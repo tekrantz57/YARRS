@@ -1,0 +1,45 @@
+# YARRS — Yet Another Racing Registration System
+
+An offline companion to Drag and YATSS for slot-car racer registration, RFID identification and historical racing statistics. Neither timing application depends on YARRS.
+
+## Current milestone: racer registration
+
+Run the Windows registration application (Phase 2):
+
+```powershell
+dotnet run --project src/Yarrs.Win
+```
+
+It stores racer records, RFID assignments and event registrations in SQLite. To experiment without using the normal database, choose a separate file:
+
+```powershell
+dotnet run --project src/Yarrs.Win -- --db .\artifacts\bench.sqlite
+```
+
+See [registration workflow](docs/REGISTRATION.md) for the next bench test and backup/restore instructions.
+
+## RFID proof of concept (Phase 1)
+
+The initial Windows console application displays RFID UIDs from a simulated reader or a USB serial reader. It deliberately does not register racers or persist scans. It remains available as a standalone bench diagnostic.
+
+Prerequisites: .NET 10 SDK (or newer SDK capable of targeting .NET 10), and for real hardware, an RC522 and an ESP32-C6 development board with ESP32-C6-WROOM-1 module (Espressif Arduino core plus MFRC522 library). A Pico 2 W remains an alternative.
+
+```powershell
+dotnet run --project src/Yarrs.Reader -- --simulate
+dotnet run --project src/Yarrs.Reader -- --list-ports
+dotnet run --project src/Yarrs.Reader -- --port COM5
+dotnet run --project tests/Yarrs.Tests
+```
+
+`YARRS.slnx` opens the initial projects together. On 2026-12-29 the reader built with zero warnings/errors, all 26 protocol/framing checks passed, and simulated input worked. Real tag scans worked via Arduino IDE on ESP32-C6; the Windows serial port initially asserted DTR and the device entered ROM download mode. After deasserting DTR/RTS, the user verified three distinct RFID credentials through the YARRS Windows console on COM16, with an RC522 version register of `0x92`. End-to-end RFID proof of concept passed. Sustained reader reliability with soldered headers, live automatic reconnection, Pico 2 W and ARM64 verification remain outstanding.
+
+In simulation mode, enter a UID such as `04a1b2c3`, or paste a `TAG 04A1B2C3` protocol line. Enter `quit` to exit. Use Ctrl+C to exit serial mode. These example UIDs are fictional.
+
+* [Hardware and reader protocol](docs/RFID.md)
+* [Microcontroller firmware](YARRSMC/YARRSMC.ino)
+* [Export review and integration proposal](docs/INTEGRATION.md)
+* [Architecture and roadmap](docs/ROADMAP.md)
+
+The microcontroller sketch lives in `YARRSMC/`, following the conventions of Drag and YATSS. The Windows application, reader, data storage, and shared logic remain independent projects under `src/`; automated tests are under `tests/`.
+
+No changes to Drag or YATSS are required for Phase 1 or manual historical import. License selection is pending (MIT is proposed to match both existing projects).

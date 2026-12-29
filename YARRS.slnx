@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Yarrs.Core/Yarrs.Core.csproj" />
+    <Project Path="src/Yarrs.Reader/Yarrs.Reader.csproj" />
+    <Project Path="src/Yarrs.Serial/Yarrs.Serial.csproj" />
+    <Project Path="src/Yarrs.Storage/Yarrs.Storage.csproj" />
+    <Project Path="src/Yarrs.Win/Yarrs.Win.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Yarrs.Tests/Yarrs.Tests.csproj" />
+  </Folder>
+</Solution>
