@@ -1,4 +1,4 @@
-// YARRS RFID protocol v1; ESP32-C6 (Arduino ESP32) or Pico 2 W (Arduino-Pico).
+// YARRS RFID protocol v1; ESP32-C6 (Arduino ESP32) or Pico/H and Pico 2 W (Arduino-Pico).
 // RC522 SPI breakout with 3.3 V power and signaling only.
 #include <SPI.h>
 #include <MFRC522.h>
@@ -9,11 +9,12 @@ constexpr uint8_t ResetPin = 22;
 constexpr uint8_t ClockPin = 21;
 constexpr uint8_t MisoPin = 20;
 constexpr uint8_t MosiPin = 19;
-#elif defined(ARDUINO_RASPBERRY_PI_PICO_2W) && defined(PICO_RP2350)
+#elif (defined(ARDUINO_RASPBERRY_PI_PICO) && defined(PICO_RP2040)) || \
+      (defined(ARDUINO_RASPBERRY_PI_PICO_2W) && defined(PICO_RP2350))
 constexpr uint8_t CsPin = 17;
 constexpr uint8_t ResetPin = 20;
 #else
-#error "Select ESP32-C6 Dev Module or Raspberry Pi Pico 2W."
+#error "Select ESP32-C6 Dev Module, Raspberry Pi Pico (including Pico H), or Raspberry Pi Pico 2W."
 #endif
 MFRC522 reader(CsPin, ResetPin);
 bool readerReady = false;

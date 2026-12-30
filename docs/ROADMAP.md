@@ -34,7 +34,7 @@ The hybrid layout deliberately follows the Drag and YATSS convention for the mic
 
 ## Decisions to confirm
 
-* Use ESP32-C6-WROOM-1 for the initial reader (user has connected this board); retain Pico 2 W as an alternative. Both use 3.3 V logic.
+* Use ESP32-C6-WROOM-1 for the initial reader (user has connected this board); support Pico/H and Pico 2 W as alternatives. All use 3.3 V logic.
 * MIT licensing adopted to match Drag and YATSS.
 * Whether a single database lives at the track or multiple registration stations will eventually synchronize. Defer network/multi-station handling until one local station works.
 * Track/class naming and Drag multiple-car registration rules need real track workflow feedback.

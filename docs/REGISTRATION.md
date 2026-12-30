@@ -38,7 +38,7 @@ The event is at the top. The roster appears beside the sign-in controls.
 
 ## Settings
 
-Connect to the UART bridge with Native USB DTR unchecked. Close other programs holding the port. A verified port is remembered in a .reader.json file alongside the database. Reconnection on startup is optional. After unplugging USB, refresh ports and connect again. Simulate scan opens Race registration in confirmation mode. Use a bench database for experiments.
+For Pico, Pico H and Pico 2 W, check **Native USB DTR** before connecting. Leave it unchecked for the ESP32-C6 UART bridge. Close other programs holding the port. A verified port is remembered in a .reader.json file alongside the database. Reconnection on startup is optional. After unplugging USB, refresh ports and connect again. Simulate scan opens Race registration in confirmation mode. Use a bench database for experiments.
 
 Use Back up database to save a separate file. Protect backups as personal data. To test recovery, run the app against a separate copy with --db. To roll back an upgrade, close the application, preserve the upgraded file separately, and open a copy of the pre-upgrade backup with the older software.
 
