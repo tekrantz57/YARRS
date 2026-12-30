@@ -62,6 +62,15 @@ bool checkReader() {
   return false;
 }
 
+constexpr char Firmware[] = "0.2.0-alpha.1";
+uint32_t lastStatus = 0;
+void sendStatus() {
+  Serial.print("INFO STATUS FW=");
+  Serial.print(Firmware);
+  Serial.println(readerReady ? " READY" : " OFFLINE");
+  lastStatus = millis();
+}
+
 void setup() {
   Serial.begin(115200);
   // USB CDC may not be open yet: do not block indefinitely on the host.
@@ -80,6 +89,17 @@ void setup() {
 }
 
 void loop() {
+  // Bounded command parser. Only STATUS followed by LF or CRLF is supported.
+  static char command[8];
+  static uint8_t used = 0;
+  for (int i = 0; i < 16 && Serial.available(); ++i) {
+    const int ch = Serial.read();
+    if (ch == '\n') {
+      if (used == 6 && memcmp(command, "STATUS", 6) == 0) sendStatus();
+      used = 0;
+    } else if (ch != '\r' && used < sizeof(command)) command[used++] = (char)ch;
+  }
+  if (Serial && millis() - lastStatus >= 5000) sendStatus();
   if (!readerReady) {
     if (millis() - lastProbe >= RetryIntervalMs) tryReader();
     delay(20);

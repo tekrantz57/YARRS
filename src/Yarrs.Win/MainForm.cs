@@ -7,7 +7,7 @@ using Yarrs.Storage;
 
 namespace Yarrs.Win;
 
-internal sealed class MainForm : Form
+internal sealed partial class MainForm : Form
 {
     private readonly RegistrationStore _store;
     private readonly ComboBox _ports = DropDown("Serial port");
@@ -16,14 +16,14 @@ internal sealed class MainForm : Form
     private readonly CheckBox _dtr = new() { Text = "Native USB DTR", AutoSize = true };
     private readonly CheckBox _autoReconnect = new() { Text = "Reconnect on startup", AutoSize = true, Checked = true };
     private readonly Label _readerStatus = Status("Reader disconnected — manual registration available");
-    private readonly Label _scan = Status("Present a tag or select a racer manually.");
+    private readonly Label _scan = Status("Choose an event or create one to begin.");
     private readonly TextBox _simulate = new() { Width = 180, AccessibleName = "Simulated RFID UID", PlaceholderText = "Example: 04A1B2C3" };
     private readonly TextBox _search = new() { Dock = DockStyle.Fill, AccessibleName = "Find racer by name or nickname", PlaceholderText = "Search name or nickname" };
     private readonly ListBox _racers = new() { Dock = DockStyle.Fill, AccessibleName = "Racers", FormattingEnabled = true, IntegralHeight = false };
-    private readonly ComboBox _credentials = DropDown("RFID credential history");
+    private readonly ComboBox _credentials = DropDown("Credential history");
     private readonly Label _credentialSummary = LabelFor("Credential history");
     private readonly ComboBox _events = DropDown("Race day event");
-    private readonly ComboBox _classes = DropDown("Class");
+    private readonly ListBox _classes = new() { Dock=DockStyle.Fill, IntegralHeight=false, AccessibleName="Event classes" };
     private readonly Label _racerDetails = Status("No racer selected.");
     private readonly Label _result = Status("Choose an event, class and racer to register.");
     private readonly Label _rosterCount = Status("No event selected.");
@@ -36,7 +36,7 @@ internal sealed class MainForm : Form
     };
     private List<Racer> _allRacers = [];
     private CancellationTokenSource? _readerStop;
-    private string? _lastUid;
+
     private bool _closing;
     private bool _modal;
     private readonly string _readerSettingsPath;
@@ -54,85 +54,15 @@ internal sealed class MainForm : Form
         AutoScaleMode = AutoScaleMode.Dpi;
         Font = new Font("Segoe UI", 10);
         MinimumSize = new Size(900, 700);
-        Size = new Size(1160, 850);
+        Size = new Size(1280, 850);
         StartPosition = FormStartPosition.CenterScreen;
 
-        var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(10), ColumnCount = 1, RowCount = 5 };
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        root.RowStyles.Add(new RowStyle(SizeType.Percent, 57));
-        root.RowStyles.Add(new RowStyle(SizeType.Percent, 43));
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        Controls.Add(root);
-
-        _ports.Width = 95;
-        _connect.Click += async (_, _) => await ConnectReader();
-        _disconnect.Click += (_, _) => _readerStop?.Cancel();
-        var reader = Flow(LabelFor("Serial port"), _ports, ButtonFor("Refresh ports", RefreshPorts), _connect, _disconnect, _dtr, _autoReconnect,
-            LabelFor("Simulate UID"), _simulate, ButtonFor("Scan", SimulateScan));
-        root.Controls.Add(reader, 0, 0);
-        var scanPanel = Vertical(_readerStatus, _scan);
-        root.Controls.Add(scanPanel, 0, 1);
-
-        var top = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1 };
-        top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 51));
-        top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 49));
-        var racerBox = new GroupBox { Text = "Racers and RFID credentials", Dock = DockStyle.Fill, Padding = new Padding(8) };
-        var left = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 7, ColumnCount = 1 };
-        left.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        left.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        left.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        left.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        left.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        left.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        left.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        left.Controls.Add(_search, 0, 0);
-        left.Controls.Add(_racers, 0, 1);
-        left.Controls.Add(Flow(ButtonFor("New racer", () => EditRacer(null)), ButtonFor("Edit selected", () => EditRacer(SelectedRacer()))), 0, 2);
-        left.Controls.Add(_racerDetails, 0, 3);
-        _credentials.Dock = DockStyle.Fill;
-        _credentials.IntegralHeight = false;
-        _credentials.DropDownHeight = 250;
-        left.Controls.Add(_credentialSummary, 0, 4);
-        left.Controls.Add(_credentials, 0, 5);
-        left.Controls.Add(Flow(ButtonFor("Assign UID", () => Assign(false)), ButtonFor("Replace card", () => Assign(true)), ButtonFor("Revoke card", Revoke)), 0, 6);
-        racerBox.Controls.Add(left);
-        top.Controls.Add(racerBox, 0, 0);
-
-        var registrationBox = new GroupBox { Text = "Race-day registration", Dock = DockStyle.Fill, Padding = new Padding(8) };
-        _events.Dock = DockStyle.Top;
-        _classes.Dock = DockStyle.Top;
-        var register = Vertical(LabelFor("Race day"), SelectorRow(_events, ButtonFor("New event", AddEvent)),
-            LabelFor("Class / discipline"), SelectorRow(_classes, ButtonFor("Add class", AddClass)),
-            LabelFor("Selected racer"), _result, Flow(ButtonFor("Register racer", Register)));
-        var registrationScroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
-        registrationScroll.Controls.Add(register);
-        registrationScroll.SizeChanged += (_, _) => _result.MaximumSize = new Size(Math.Max(100, registrationScroll.ClientSize.Width - 16), 0);
-        registrationBox.Controls.Add(registrationScroll);
-        top.Controls.Add(registrationBox, 1, 0);
-        root.Controls.Add(top, 0, 2);
-
-        var rosterBox = new GroupBox { Text = "Attendance roster", Dock = DockStyle.Fill, Padding = new Padding(8) };
-        var rosterLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
-        rosterLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        rosterLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        rosterLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        rosterLayout.Controls.Add(_rosterCount, 0, 0);
-        _roster.Columns.Add(Column("Racer", nameof(RosterEntry.Name), 35));
-        _roster.Columns.Add(Column("Nickname", nameof(RosterEntry.Nickname), 20));
-        _roster.Columns.Add(Column("Class", nameof(RosterEntry.ClassName), 30));
-        _roster.Columns.Add(Column("Discipline", nameof(RosterEntry.Discipline), 20));
-        rosterLayout.Controls.Add(_roster, 0, 1);
-        rosterLayout.Controls.Add(Flow(ButtonFor("Remove selected registration", RemoveRegistration), ButtonFor("Export roster CSV", ExportRoster), ButtonFor("Back up database", Backup)), 0, 2);
-        rosterBox.Controls.Add(rosterLayout);
-        root.Controls.Add(rosterBox, 0, 3);
-        root.Controls.Add(Status("Database: " + _store.DatabasePath), 0, 4);
-
+        BuildDesk();
         _racers.Format += (_, e) => { if (e.ListItem is Racer r) e.Value = $"{r} [{r.Id.ToString("N")[..8]}]"; };
         _racers.SelectedIndexChanged += (_, _) => Run(RefreshCredentials);
         _search.TextChanged += (_, _) => FilterRacers();
         _events.SelectedIndexChanged += (_, _) => Run(() => RefreshClasses());
-        _classes.SelectedIndexChanged += (_, _) => SetRegistrationSelection();
+
         FormClosing += (_, _) => { _closing = true; _readerStop?.Cancel(); };
         _autoReconnect.CheckedChanged += (_, _) =>
         {
@@ -180,14 +110,17 @@ internal sealed class MainForm : Form
     private static DataGridViewTextBoxColumn Column(string title, string property, float weight) => new() { HeaderText = title, DataPropertyName = property, FillWeight = weight };
     private Button ButtonFor(string text, Action action)
     {
-        var button = new Button { Text = text, AutoSize = true };
+        var button = new Button { Text=text, AutoSize=true, FlatStyle=FlatStyle.Flat, BackColor=Color.White,
+            ForeColor=Navy, Padding=new Padding(5,2,5,2), Cursor=Cursors.Hand };
+        button.FlatAppearance.BorderColor=Color.FromArgb(170,188,208);
+        button.FlatAppearance.MouseOverBackColor=Ice;
         button.Click += (_, _) => Run(action);
         return button;
     }
     private void Run(Action action)
     {
         try { action(); }
-        catch (Exception ex) { _result.Text = ex.Message; InModal(() => MessageBox.Show(this, ex.Message, "YARRS", MessageBoxButtons.OK, MessageBoxIcon.Warning)); }
+        catch (Exception ex) { ClearPending(); _result.Text = ex.Message; InModal(() => MessageBox.Show(this, ex.Message, "YARRS", MessageBoxButtons.OK, MessageBoxIcon.Warning)); }
     }
     private T InModal<T>(Func<T> action)
     {
@@ -206,6 +139,10 @@ internal sealed class MainForm : Form
         select ??= (_racers.SelectedItem as Racer)?.Id;
         _allRacers = _store.Racers();
         FilterRacers(select);
+        _manual.Items.Clear();
+        _manual.Items.AddRange(_allRacers.Cast<object>().ToArray());
+        _manual.SelectedItem=_allRacers.Find(r=>r.Id==_desk.RacerId);
+        if (_manual.SelectedItem is Racer current) _welcome.Text="Welcome, "+DisplayRacer(current);
     }
     private void FilterRacers(Guid? select = null)
     {
@@ -227,6 +164,7 @@ internal sealed class MainForm : Form
     private void RefreshCredentials()
     {
         Guid? previous = (_credentials.SelectedItem as Credential)?.Id;
+        RefreshGarage();
         _credentials.Items.Clear();
         if (_racers.SelectedItem is Racer racer)
         {
@@ -234,13 +172,14 @@ internal sealed class MainForm : Form
             var cards = _store.Credentials(racer.Id);
             _credentialSummary.Text = $"Credential history ({cards.Count(c => c.RevokedUtc == null)} active, {cards.Count(c => c.RevokedUtc != null)} revoked)";
             _credentials.Items.AddRange(cards.Cast<object>().ToArray());
-            int index = previous.HasValue ? cards.FindIndex(c => c.Id == previous.Value) : -1;
+            int index = cards.FindIndex(c=>c.Key==(_lookup ?? _desk.ScannedCredential) && c.RevokedUtc==null);
+            if (index<0 && previous.HasValue) index=cards.FindIndex(c=>c.Id==previous && c.RevokedUtc==null);
             if (index < 0) index = cards.FindIndex(c => c.RevokedUtc == null);
             if (index < 0 && cards.Count > 0) index = 0;
             _credentials.SelectedIndex = index;
         }
         else { _racerDetails.Text = "No racer selected."; _credentialSummary.Text = "Credential history"; }
-        SetRegistrationSelection();
+
     }
     private void EditRacer(Racer? racer)
     {
@@ -256,10 +195,15 @@ internal sealed class MainForm : Form
         var racer = SelectedRacer();
         var old = replace ? _credentials.SelectedItem as Credential ?? throw new InvalidOperationException("Select the active card to replace.") : null;
         if (old?.RevokedUtc != null) throw new InvalidOperationException("Select an active card.");
-        var values = Prompt(replace ? $"Replace {old!.Uid} for {racer}" : $"Assign card to {racer}", ("New RFID UID", _lastUid ?? ""));
+        if (old != null && !old.Key.IsRfid) throw new InvalidOperationException("Select an RFID card to replace.");
+        var pending = _desk.Pending(Environment.TickCount64);
+        ClearPending();
+        var values = Prompt(replace ? $"Replace {old!.Label} for {racer}" : $"Assign card to {racer}", ("New RFID UID", pending is { IsRfid: true } ? pending.Identifier : ""));
         if (values == null) return;
-        _store.AssignCredential(racer.Id, values[0], old?.Id);
-        _lastUid = null;
+        var key = CredentialKey.Rfid(values[0]);
+        _store.AssignCredential(racer.Id, key, old?.Id);
+        _lookup=key;
+
         _scan.Text = $"Credential assigned to {racer}.";
         RefreshCredentials();
     }
@@ -268,7 +212,8 @@ internal sealed class MainForm : Form
         var racer = SelectedRacer();
         var card = _credentials.SelectedItem as Credential ?? throw new InvalidOperationException("Select an active credential.");
         if (card.RevokedUtc != null) throw new InvalidOperationException("This credential is already revoked.");
-        if (!Confirm($"Revoke {card.Uid} for {racer}? Racer ID and registration history will be preserved.")) return;
+        if (!Confirm($"Revoke {card.Label} for {racer}? Racer ID and registration history will be preserved.")) return;
+        ClearPending();
         _store.RevokeCredential(racer.Id, card.Id);
         RefreshCredentials();
     }
@@ -282,18 +227,23 @@ internal sealed class MainForm : Form
     private void RefreshClasses(Guid? select = null)
     {
         select ??= (_classes.SelectedItem as EventClass)?.Id;
+        _quick.Checked=false;
+        if (_desk.RacerId.HasValue) Finish();
         _classes.Items.Clear();
+        _choices.Items.Clear();
         if (_events.SelectedItem is RaceDay day)
-            foreach (var item in _store.Classes(day.Id)) { int i = _classes.Items.Add(item); if (item.Id == select) _classes.SelectedIndex = i; }
+            foreach (var item in _store.Classes(day.Id)) { _choices.Items.Add(item); int i = _classes.Items.Add(item); if (item.Id == select) _classes.SelectedIndex = i; }
+        if (_choices.Items.Count==1) _choices.SetItemChecked(0,true);
+        _raceTitle.Text=_events.SelectedItem?.ToString() ?? "Choose an event in Race setup.";
+        _result.Text=_choices.Items.Count==0 ? "Choose an event and add classes in Race setup." : "";
         RefreshRoster();
-        SetRegistrationSelection();
     }
     private void AddEvent()
     {
-        var values = Prompt("Create race-day event", ("Event name", ""), ("Date (YYYY-MM-DD)", DateTime.Today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)), ("Track name", ""));
+        var values = Prompt("Create race-day event", ("Event name", ""), ("Date (YYYY-MM-DD)", DateTime.Today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)), ("Track name", ""), ("Track configuration","Standard"));
         if (values == null) return;
         if (!DateOnly.TryParseExact(values[1], "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)) throw new ArgumentException("Enter a date as YYYY-MM-DD.");
-        RefreshEvents(_store.CreateEvent(values[0], date, values[2]).Id);
+        RefreshEvents(_store.CreateEvent(values[0], date, values[2], values[3]).Id);
     }
     private void AddClass()
     {
@@ -303,22 +253,15 @@ internal sealed class MainForm : Form
         var discipline = values[1].Trim().Equals("drag", StringComparison.OrdinalIgnoreCase) ? "Drag" : values[1].Trim().Equals("circuit", StringComparison.OrdinalIgnoreCase) ? "Circuit" : values[1];
         RefreshClasses(_store.CreateClass(day.Id, values[0], discipline).Id);
     }
-    private void SetRegistrationSelection()
-    {
-        _result.Text = _racers.SelectedItem is Racer racer ? $"{racer} [{racer.Id.ToString("N")[..8]}]" : "No racer selected.";
-    }
-    private void Register()
-    {
-        var racer = SelectedRacer(); var day = SelectedEvent(); var item = SelectedClass();
-        bool added = _store.Register(day.Id, item.Id, racer.Id);
-        RefreshRoster();
-        _result.Text = added ? $"Registered {racer} for {item}." : $"Already registered: {racer} for {item}.";
-    }
     private void RefreshRoster()
     {
         var entries = _events.SelectedItem is RaceDay day ? _store.Roster(day.Id) : [];
+        var active = _quick.Checked ? _choices.CheckedItems.Cast<EventClass>().Single() : null;
+        if (active!=null) entries=entries.Where(row=>row.ClassId==active.Id).ToList();
+        _roster.Columns[1].Visible=active==null;
         _roster.DataSource = entries;
         _rosterCount.Text = _events.SelectedItem == null ? "No event selected." : $"{entries.Select(r => r.RacerId).Distinct().Count()} racers; {entries.Count} class registrations";
+        if (active!=null) _rosterCount.Text=$"{active} — {entries.Count} signed in";
         _roster.ClearSelection();
     }
     private void RemoveRegistration()
@@ -329,22 +272,22 @@ internal sealed class MainForm : Form
         if (!Confirm($"Remove {row.Name} from {row.ClassName}?")) return;
         _store.Unregister(day.Id, row.ClassId, row.RacerId);
         RefreshRoster();
-        _result.Text = "Registration removed.";
+        _scan.Text = "Registration removed.";
     }
-    private void ExportRoster()
+    private void ExportRoster(bool dragOnly=false)
     {
         var day = SelectedEvent();
-        using var dialog = new SaveFileDialog { Filter = "CSV files|*.csv", FileName = $"YARRS-roster-{day.Date}.csv", OverwritePrompt = true };
+        using var dialog = new SaveFileDialog { Filter = "CSV files|*.csv", FileName = dragOnly ? $"YARRS-drag-{day.Date}.csv" : $"YARRS-roster-{day.Date}.csv", OverwritePrompt = true };
         if (InModal(() => dialog.ShowDialog(this)) != DialogResult.OK) return;
-        File.WriteAllText(dialog.FileName, _store.RosterCsv(day), new UTF8Encoding(false));
-        _result.Text = $"Roster exported: {dialog.FileName}";
+        if (dragOnly) _store.ExportDragEntries(day,dialog.FileName); else _store.ExportRoster(day,dialog.FileName);
+        _scan.Text = $"Roster exported: {dialog.FileName}";
     }
     private void Backup()
     {
         using var dialog = new SaveFileDialog { Filter = "SQLite database|*.sqlite", FileName = $"YARRS-backup-{DateTime.Now:yyyyMMdd-HHmmss}.sqlite" };
         if (InModal(() => dialog.ShowDialog(this)) != DialogResult.OK) return;
         _store.Backup(dialog.FileName);
-        _result.Text = "Database backup saved.";
+        _scan.Text = "Database backup saved.";
     }
     private void RefreshPorts()
     {
@@ -398,6 +341,7 @@ internal sealed class MainForm : Form
         if (_ports.SelectedItem is not string port) { _readerStatus.Text = "Select a serial port first."; return; }
         bool dtr = _dtr.Checked;
         using var stop = new CancellationTokenSource();
+        _heartbeat=0;
         _readerStop = stop;
         _connect.Enabled = false; _disconnect.Enabled = true; _ports.Enabled = false; _dtr.Enabled = false;
         _readerStatus.Text = $"Opening {port}...";
@@ -416,33 +360,42 @@ internal sealed class MainForm : Form
         catch (Exception ex) { if (!_closing) _readerStatus.Text = "Reader error: " + ex.Message; }
         finally
         {
+            _heartbeat=0;
+            ClearPending();
             _readerStop = null;
             if (!_closing) { _connect.Enabled = true; _disconnect.Enabled = false; _ports.Enabled = true; _dtr.Enabled = true; }
         }
     }
-    private void SimulateScan() => OnReaderMessage(ReaderProtocol.Parse("TAG " + _simulate.Text.Trim()));
+    private void SimulateScan()
+    {
+        _tabs.SelectedTab=_signIn;
+        OnReaderMessage(ReaderProtocol.Parse("TAG " + _simulate.Text.Trim()));
+    }
     private void OnReaderMessage(ReaderMessage message)
     {
-        if (message.Kind == ReaderMessageKind.Error) { _readerStatus.Text = "Reader error: " + message.Value; return; }
-        if (message.Kind == ReaderMessageKind.Ready || message.Value.StartsWith("INFO RC522_READY", StringComparison.Ordinal)) { _readerStatus.Text = "Reader ready: " + message.Value; return; }
-        if (message.Kind == ReaderMessageKind.Invalid) { _scan.Text = "Rejected: " + message.Value; return; }
-        if (message.Kind != ReaderMessageKind.Tag) return;
-        // A scan may arrive while a confirmation dialog is open. Never change
-        // its intended racer/card; ask the operator to scan again afterward.
-        if (_modal) return;
-        _lastUid = message.Value;
-        Racer? racer = _store.FindRacerByUid(message.Value);
-        _search.Clear();
-        if (racer != null)
+        if (message.Kind is ReaderMessageKind.Error or ReaderMessageKind.Invalid)
         {
-            RefreshRacers(racer.Id);
-            _scan.Text = $"Welcome, {racer}! UID {message.Value}. Select a class and register.";
+            ClearPending();
+            _readerStatus.Text="Reader error: "+message.Value;
+            return;
         }
-        else
+        if (message.Kind==ReaderMessageKind.Diagnostic && message.Value.StartsWith("INFO STATUS FW=",StringComparison.Ordinal))
         {
-            _racers.ClearSelected();
-            _scan.Text = $"Unknown UID {message.Value}. Select or create a racer, then Assign UID or Replace card.";
+            _heartbeat=Environment.TickCount64;
+            _readerStatus.Text=message.Value[5..];
+            return;
         }
+        if (message.Kind==ReaderMessageKind.Ready || message.Value.StartsWith("INFO RC522_READY",StringComparison.Ordinal))
+        {
+            ClearPending();
+            _readerStatus.Text="Reader: "+message.Value;
+            return;
+        }
+        if (message.Kind!=ReaderMessageKind.Tag) return;
+
+        if (_readerStatus.Text.StartsWith("Reader error:",StringComparison.Ordinal))
+            _readerStatus.Text=_readerStop==null ? "Reader disconnected - manual registration available" : $"Reader connected on {_ports.SelectedItem}";
+        HandleScan(CredentialKey.Rfid(message.Value));
     }
     private string[]? Prompt(string title, params (string Label, string Initial)[] fields)
     {
@@ -459,6 +412,8 @@ internal sealed class MainForm : Form
         var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = true };
         grid.Controls.Add(Flow(ok, cancel));
         form.AcceptButton = ok; form.CancelButton = cancel; form.Controls.Add(grid);
-        return InModal(() => form.ShowDialog(this)) == DialogResult.OK ? boxes.Select(x => x.Text).ToArray() : null;
+        if (InModal(() => form.ShowDialog(this)) == DialogResult.OK) return boxes.Select(x => x.Text).ToArray();
+        ClearPending();
+        return null;
     }
 }

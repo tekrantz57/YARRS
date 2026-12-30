@@ -25,7 +25,7 @@ GPIO numbers are not physical header pin numbers. Confirm the board and module l
 
 ## Reader protocol v1
 
-USB serial (115200 baud, 8N1, no flow control). ASCII, one line per message, LF terminator (CRLF also accepted). No host commands in v1.
+USB serial (115200 baud, 8N1, no flow control). ASCII, one line per message, LF terminator (CRLF also accepted). Firmware 0.2.0-alpha.1 adds an optional ASCII STATUS request terminated by LF. A status line is also emitted roughly every five seconds, for example `INFO STATUS FW=0.2.0-alpha.1 READY` or a line ending in OFFLINE. Existing readers still work. Windows warns after 15 seconds without another status once a heartbeat has been seen. An unsupported banner blocks tags until a compatible banner or new connection.
 
 | Message | Meaning |
 | --- | --- |

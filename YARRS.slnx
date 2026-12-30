@@ -7,6 +7,7 @@
     <Project Path="src/Yarrs.Win/Yarrs.Win.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Yarrs.DeskTests/Yarrs.DeskTests.csproj" />
     <Project Path="tests/Yarrs.Tests/Yarrs.Tests.csproj" />
   </Folder>
 </Solution>

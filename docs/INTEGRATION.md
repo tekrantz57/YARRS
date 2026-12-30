@@ -1,5 +1,9 @@
 # Existing race exports: review and integration proposal
 
+## Implementation status
+
+See [operator notes](REGISTRATION.md) for current behavior. The design below includes longer-term goals. Manual preview and transactional import support the inspected Drag tournament and YATSS report shapes. The local Drag v2 and YATSS v1/v4 examples were checked with their CSV counterparts. Other versions and Combined Distance need additional field testing. The importer checks the selected YATSS file against a matching receipt. Conflicts are blocked. Automatic correction, cross-format upgrades and automatic roster synchronization remain future work. Current mappings are operator-confirmed local aliases because the inspected exports lack permanent racer IDs.
+
 ## Evidence reviewed (2026-12-29)
 
 Read-only review of local sibling repositories:
@@ -33,7 +37,7 @@ CSV is a bundle: `_results.csv`, `_laps.csv`, `_qualifying.csv`, `_adjustments.c
 ## Initial integration: manual JSON import, then roster exchange
 
 * No changes to existing racing applications or databases. No server or API dependency. Drag/YATSS continue normal independent operation.
-* Use adapters in YARRS for the existing envelopes and explicit schema versions: Drag 1–3 and YATSS 1–5 are proposed compatibility targets, not implemented support. Validate recognized shapes and required fields; reject unknown higher versions with an actionable message. Preserve original bytes and metadata for audit. Never silently interpret an unsupported field or substitute CSV for incomplete JSON.
+* Use adapters in YARRS for the existing envelopes and explicit schema versions: Drag 1–3 and YATSS 1–5 are the accepted version ranges, with actual compatibility dependent on the required fields. Validate recognized shapes and required fields; reject unknown higher versions with an actionable message. Preserve original bytes and metadata for audit. Never silently interpret an unsupported field or substitute CSV for incomplete JSON.
 * Preview each import: source installation, time, race format, names, proposed matches, track/configuration/class and real/demo/unknown status. Require explicit user resolution for ambiguous names and missing context. Historical names are not identities; retain event-local source aliases separately. Do not match solely by case-folding or create/merge racers without approval.
 * Persist raw archive and normalized events/results in one SQLite transaction. A race-day registration event can contain many individual races/tournaments; model day/event IDs separately from source race IDs. Do not count imported participation as attendance automatically.
 * A later YARRS roster export can carry stable GUIDs for race-day event, entry/class and racer plus display names; manual roster entry remains possible pending agreed changes to Drag/YATSS.
@@ -53,3 +57,19 @@ Proposed future change: append optional metadata and stable entry identifiers to
 ## API versus files
 
 Files are simplest now: already implemented, offline, inspectable, recoverable and no timing-path changes. Later a local API may make current roster lookup automatic and notify YARRS of completed result archives; the API should exchange the same versioned contracts/archives and use the same transactional import path. No sharing internal SQLite tables, no RFID or database I/O on timing threads, and no new transport until the roster workflow/contract is agreed.
+
+## Racer and car overlap review
+
+Reviewed the local Windows sources at Drag a84b4ee and YATSS 501b939. This is a proposed division of responsibilities. Both timing applications retain their independent data and setup workflows.
+
+| Application | Current behavior | Recommended handoff |
+| --- | --- | --- |
+| YARRS | Permanent racer and car IDs, credentials, attendance, discipline, class preferences and optional defaults | Maintain these records at the desk and send only confirmed entries. |
+| Drag | RacerCarManagerForm edits owners, cars and default dials. RaceRepository supports owner changes and retirement. TournamentSetupForm selects cars. TournamentPlanner penalizes owner conflicts in a heat. TournamentRunnerForm accepts per-heat overrides. | Match each entrant to a local racer and car. Preserve a single owner ID across all their cars. Keep scheduling, byes, actual dial-ins and results in Drag. |
+| YATSS | EditUsers and AppDatabase maintain a case-insensitive list of names. HeatRaceSetup selects names and arranges starting lanes. No car registry appears in this flow. | Supply one distinct racer per class. Confirm same-name matches. Keep lane order and scoring in YATSS. |
+
+Drag requires a default of 100 to 60000 milliseconds. Its editor starts at 10000 ms. An empty YARRS default should preserve an existing Drag value or prompt for a new one. Never silently assign the editor's initial value. The Drag cars CSV contains car entries only. Check for signed-in racers with no cars before using it.
+
+Neither roster is automatically consumed today. There are no deployed installations to migrate. Plan to exchange stable racer and car IDs from the first integrated setup. Historical result files remain supported separately. Keep local keys scoped to their source installation. Names may suggest matches, but collisions require operator review. Use documented files and keep registration work outside timing.
+
+YARRS supports reversible retirement. Ownership transfers are deferred. Drag's RaceRepository.UpdateCar changes racer_id and GetTournamentReport joins cars to current racers. A regenerated report can therefore attribute an old entry to a later owner. Preserve the original entrant, car label and race dial with each event before supporting ownership changes. Existing exported archives remain unchanged.

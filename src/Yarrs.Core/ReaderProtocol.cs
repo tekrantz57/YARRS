@@ -19,7 +19,7 @@ public static class ReaderProtocol
         if (line.StartsWith("TAG ", StringComparison.Ordinal))
         {
             string uid = line[4..];
-            if (uid.Length is 8 or 14 or 20 && uid.All(Uri.IsHexDigit))
+            if (CredentialKey.IsValidUid(uid))
                 return new(ReaderMessageKind.Tag, uid.ToUpperInvariant());
             return new(ReaderMessageKind.Invalid, "Invalid RFID UID");
         }
@@ -35,6 +35,7 @@ public sealed class ReaderFramer
     private readonly System.Text.StringBuilder _line = new();
     private bool _discarding;
 
+    private bool _unsupported;
     public ReaderMessage? Push(char character)
     {
         if (character == '\n')
@@ -44,6 +45,10 @@ public sealed class ReaderFramer
                 : ReaderProtocol.Parse(_line.ToString());
             _line.Clear();
             _discarding = false;
+            if (message.Kind == ReaderMessageKind.Ready) _unsupported = false;
+            if (message.Kind == ReaderMessageKind.Error && message.Value.StartsWith("Unsupported reader protocol:", StringComparison.Ordinal)) _unsupported = true;
+            if (_unsupported && message.Kind is ReaderMessageKind.Tag or ReaderMessageKind.Diagnostic)
+                return new(ReaderMessageKind.Error, "Unsupported protocol. Reconnect a compatible reader.");
             return message;
         }
         if (!_discarding)

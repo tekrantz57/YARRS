@@ -1,40 +1,53 @@
-# Phase 2: Windows racer registration
+# Running the race desk
 
-## Verification status
-
-2026-12-29: Windows Forms, storage and shared serial projects built with zero warnings/errors; the refactored console also built and its simulated scan worked. All 53 automated checks passed (RFID framing plus SQLite identity, ownership, registration, CSV, backup and persistence). The existing console was left running, so its rebuilt binary was verified in a separate artifacts directory instead of overwriting in-use files. The interactive GUI workflow with COM16, accessibility/layout on the actual Windows display, sustained RFID recovery and native ARM64 execution still need bench verification. Drag and YATSS were not changed.
-
-## Start with a separate test database
-
-From the repository root, close the Arduino monitor or RFID console before connecting the GUI to COM16:
+Use a Windows machine with the .NET 10 desktop runtime. From the repository root with the SDK installed, try a separate database first.
 
 ```powershell
 dotnet run --project src/Yarrs.Win -- --db .\artifacts\bench.sqlite
 ```
 
-Without `--db`, YARRS uses `%LOCALAPPDATA%\YARRS\yarrs.sqlite` (under the current Windows account). There is no network connection, and no changes to Drag or YATSS databases. Database location is shown in the application footer.
+Without the override, the database is %LOCALAPPDATA%\YARRS\yarrs.sqlite. Schema version 6 upgrades recognized version 1 through 5 databases in a transaction after saving a backup beside the original. See [credentials and future readers](CREDENTIALS.md). When upgrading version 1, existing track names and discipline/class names are grouped case-insensitively and existing events use the configuration Standard. Check that assumption before using historical data. Use one operator per database. Close older versions first.
 
-## Bench walkthrough
+## Racer registration
 
-1. Select COM16 and Connect. Leave Native USB DTR unchecked when using the ESP32-C6 UART connection. Alternately enter a fictional UID in Simulate UID and click Scan; manual registration does not require a reader.
-2. Scan the first tag. An unknown UID is displayed and the previous racer selection is cleared. Click New racer, enter a name (nickname/contact optional), and save. Click Assign UID; the last scanned UID is prefilled. Check the racer and UID in the dialog and save.
-3. Scan again. The same racer is selected and welcomed. The app does not automatically register attendance or pick a class. Select manually using name or nickname search if the reader is absent. Short IDs beside names distinguish racers with identical names; the permanent database key is the full GUID.
-4. Create a race-day event with a descriptive name, local date and track name. Add classes using the Drag or Circuit discipline. Select the appropriate class and Register racer. Register again: the duplicate should be rejected as already registered. Select another class and register the same racer: both entries should be present, but attendance counts that racer only once for the event.
-5. Scan a different unassigned tag. Select the original racer, select an active old credential from Credential history, then Replace card. Confirm the prefilled UID or enter it manually. The action revokes the previous credential and assigns the new one in an atomic transaction; if the new UID already belongs to anyone, the original card is left active. To associate multiple active cards, use Assign UID instead. Revoke card is available for lost cards without a replacement. Never register a racer solely from an unknown UID.
-6. Export roster CSV and inspect the contents. Remove an erroneous registration by selecting its row and confirming removal. Restart the app with the same database path, choose the event again and make sure racer identities, registration and RFID history persisted.
+Find someone by name or scan a known card to see their record. This page never enters anyone in a race. For a new racer, click New racer and save their name. Nickname and contact are optional.
 
-The same reader framing logic is shared by console and GUI. The GUI runs serial I/O on a background thread, and database operations are only invoked on the UI side. It ignores scans while a modal data-entry or confirmation dialog is open; re-present the card afterward. Disconnection does not prevent manual registration. The last verified reader port (successful tag or reader-ready hardware diagnostic) and DTR option are saved beside the selected database in a `.reader.json` settings file; if that port exists on the next launch and Reconnect on startup is checked, YARRS attempts to reopen it. Uncheck the option to prevent startup reconnection. No automatic retries after a deliberate disconnect or unplug during the session; Refresh ports and Connect again. If using a different database for bench testing, its port settings are independent.
+Scan an unknown card, select or create its owner, then click Assign card. Check the UID before saving. The scan expires after 30 seconds. If necessary, scan again and reselect the owner. Replace card retires the selected active card and adds its replacement together. Revoke credential retires just that credential. Use for race registration carries the selected racer to the sign-in sheet for manual confirmation.
 
-## Schema and data scope
+### Garage
 
-Version 1 includes permanent GUID racer IDs, optional nickname/contact, active/revoked UID history, race-day GUID, a track label, event-specific classes with an explicit discipline, and registration rows uniquely keyed by event/class/racer. The database enforces foreign keys, unique active UID ownership, and event/class consistency. Racer names may be duplicated; edits preserve identity. SQLite schema versions are checked and unsupported versions rejected.
+Select a racer, then Add car or Edit car. A name or number is required and unique within this garage. Choose Drag or Circuit. The optional default dial-in for Drag uses seconds from 0.100 through 60.000 in 0.001 increments, for example 1.250. Leave it blank for racers who set their dial-in each pass. The default is per car across tracks. Changing it does not change race results.
 
-At this stage, classes represent race-day registration choices rather than a globally curated performance class taxonomy; track is a label, not yet a permanent track/configuration ID. Add those reference models during integration design rather than treating labels as final performance IDs. Registration rows indicate confirmed event/class entry, not imported racing results. No car-specific entries, payments, historical import, networking or automatic integration are implemented. A deleted (removed) registration is a correction, not a full audit trail of attendance changes. Credential revocations do retain history.
+Existing cars appear as Unclassified. Use Edit car to classify them before the next entry. Old registrations and saved defaults survive the upgrade. Renaming a car preserves its ID and updates the name shown on registration rosters. Imported archives still use the names supplied by the timing system and are not automatically linked to garage IDs.
 
-## Roster export
+Select a car and choose **Retire car** to hide it from the garage and new registrations. Existing entries stay on their rosters and in exports. To bring it back, check **Show retired**, select the car marked **[Retired]**, then choose **Restore car**. Its owner, ID, name and preferences stay the same. Retired names remain reserved within that racer's garage.
 
-CSV includes EventId, EventName, EventDate, Track, ClassId, ClassName, Discipline, RacerId, RacerName, Nickname, RegisteredUtc. Each row is one class registration; a racer with multiple classes has multiple rows. It excludes RFID IDs and private contact information. User-entered spreadsheet formula-like values are prefixed with an apostrophe in CSV for spreadsheet safety. This is a preliminary human-readable attendance export, not yet an agreed Drag/YATSS import format. No existing export formats are changed.
+## Race setup
 
-## Backup and restore
+Start here to select an event or create one with New event. Enter the date, track and configuration. Use consistent names for future events. Add each class with discipline Drag or Circuit. Choose Open race registration.
 
-Use Back up database to save a consistent SQLite backup to a new filename while YARRS is open. Backups contain all records including contact details and RFID history; protect them accordingly. For a non-destructive restore test, open another invocation using `--db` pointing at a **copy** of the backup. To restore the normal database, first exit all YARRS instances, preserve the current original database, then replace it with the selected verified backup. Do not copy a live database directly, and do not use a test database for actual race attendance. Automatic scheduled backups and in-app restore are not yet implemented.
+## Race registration
+
+The event is at the top. The roster appears beside the sign-in controls.
+
+* **One class at a time.** Check exactly one class and turn on Register on scan. A single available class is already checked. Each recognized fob immediately adds that racer to the class, displays the outcome and leaves the desk ready for the next racer. The roster shows just that class. Scanning again reports an existing entry. A card held through a reader reset may be reported again.
+* **Manual entry, multiple classes or cars.** Leave Register on scan off. Scan a card or choose the racer manually. Check classes of one discipline before choosing cars. The picker shows only that discipline, lists preferred class matches first and sets the discipline when adding a car. Different preferred classes are allowed. Enter Drag and Circuit cars separately. Attendance without cars can still cover both disciplines. Click Use checked cars, then Register. Every checked car enters every checked class. For different lineups register each class separately. Registering adds entries and keeps existing ones. One-scan mode only registers attendance and never guesses a car. A racer counts once per class. Finish or cancel before switching racers.
+* **Unknown cards.** An unknown RFID scan opens Racer registration. Assign the card, then use the button to return the racer to the sign-in sheet. Confirm their race entry separately.
+* **Changing tasks.** Leaving this page switches off Register on scan and clears the current racer and car. Scans during dialogs, race setup, results and settings are ignored. Selecting a racer manually also switches off automatic sign-in.
+* **Roster.** Turn off Register on scan to see the full event. Removing a registration also removes its car entries. Event CSV always exports the whole event, including car labels and configuration. It omits contact and credential information. Drag cars CSV exports one row per entered drag car per class, including the stable IDs and optional DefaultDialMs. Racers without a car entry appear only in the event roster. This separate CSV is for manual use. Drag does not yet load these defaults.
+
+## Settings
+
+Connect to the UART bridge with Native USB DTR unchecked. Close other programs holding the port. A verified port is remembered in a .reader.json file alongside the database. Reconnection on startup is optional. After unplugging USB, refresh ports and connect again. Simulate scan opens Race registration in confirmation mode. Use a bench database for experiments.
+
+Use Back up database to save a separate file. Protect backups as personal data. To test recovery, run the app against a separate copy with --db. To roll back an upgrade, close the application, preserve the upgraded file separately, and open a copy of the pre-upgrade backup with the older software.
+
+## Results and statistics
+
+Open Import race data with an event that supplies the correct track, configuration and class. The source timestamp stays with the imported race. Attendance stays independent. Use one consistent installation name for each source database.
+
+Prefer JSON. A matching YATSS receipt is checked against the selected file. For CSV, use a completed Drag table or a complete YATSS _results.csv table. CSV cannot provide circuit lap samples. Combined Distance requires JSON. Verify completeness and names against the official report before importing. The preview offers previous source-name matches or unique name suggestions. Review every mapping, especially namesakes. For missing racers use Racer registration and reopen the preview. Identical names inside one Drag export cannot distinguish different people. Do not import ambiguous archives.
+
+The official checkbox defaults off. Only enable it for verified real races. Simulated and mixed Drag tournaments are excluded. Exact duplicates are ignored. A changed archive, other format or possible collision is blocked for review. There is no automatic replacement or upgrade from CSV to JSON. Take a backup before bulk imports. The original bytes remain in SQLite.
+
+Statistics offers exportable race history, personal bests and attendance with an optional racer filter. History includes excluded imports. Personal bests groups official results by racer, track configuration, class, discipline, format and reported car. Drag uses legal non-bye runs for timing, and reports the tournament winner only. Circuit lap consistency is population standard deviation in milliseconds for timed fastest-lap-eligible samples. Combined Distance uses the supplied standings order and reports racing laps separately from the official fractional scoring stored in the archive. Attendance counts distinct registered events.

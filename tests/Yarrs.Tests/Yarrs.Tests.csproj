@@ -9,4 +9,5 @@
     <ProjectReference Include="..\..\src\Yarrs.Core\Yarrs.Core.csproj" />
     <ProjectReference Include="..\..\src\Yarrs.Storage\Yarrs.Storage.csproj" />
   </ItemGroup>
+  <ItemGroup><EmbeddedResource Include="Legacy.sql" /></ItemGroup>
 </Project>

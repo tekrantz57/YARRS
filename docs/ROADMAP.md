@@ -1,8 +1,12 @@
 # Architecture and roadmap
 
+## Deployment status
+
+YARRS, Drag and YATSS are in development. There are no existing installations to migrate. Keep bench data safe and support historical race exports. Ownership transfers are deferred.
+
 ## Technology proposal
 
-Use C#/.NET 10 and eventually Windows Forms to align with Drag and YATSS (both currently target .NET 10 Windows, use Microsoft.Data.Sqlite and System.IO.Ports, and separate hardware-facing functionality from application logic). .NET 10 is supported here by the installed SDK/runtime and is the conservative LTS target. Keep the domain/import layer platform-neutral, and isolate serial I/O. Use the same SQLite provider family as the other projects, with schema migrations, foreign keys, transactions, backups and local user-selected data locations. Windows x64/ARM64 publication is intended; test native serial and SQLite dependencies on both physical architectures before claiming support. No network required during normal use; dependencies may be needed at build time. WinForms is familiar for maintenance; keyboard navigation, visible focus, accessible names, readable font scaling and text statuses (not just colors) are required. Console first to reduce friction at the bench.
+Use C#/.NET 10 and Windows Forms to align with Drag and YATSS (both currently target .NET 10 Windows, use Microsoft.Data.Sqlite and System.IO.Ports, and separate hardware-facing functionality from application logic). .NET 10 is supported here by the installed SDK/runtime and is the conservative LTS target. Keep the domain/import layer platform-neutral, and isolate serial I/O. Use the same SQLite provider family as the other projects, with schema migrations, foreign keys, transactions, backups and local user-selected data locations. Windows x64/ARM64 publication is intended; test native serial and SQLite dependencies on both physical architectures before claiming support. No network required during normal use; dependencies may be needed at build time. WinForms is familiar for maintenance; keyboard navigation, visible focus, accessible names, readable font scaling and text statuses (not just colors) are required. Console first to reduce friction at the bench.
 
 ## Proposed layout (add projects only as required)
 
@@ -11,7 +15,7 @@ src/Yarrs.Core/            # UID protocol now; later domain and registration log
 src/Yarrs.Reader/          # USB serial + simulator console bench app
 src/Yarrs.Serial/          # shared serial reader transport
 src/Yarrs.Storage/         # SQLite registration persistence and backups
-src/Yarrs.Import/          # later: Drag/YATSS file adapters
+src/Yarrs.Storage/Archive.cs # current Drag/YATSS file adapters
 src/Yarrs.Win/             # Windows Forms registration UI
 tests/Yarrs.Tests/         # automated test harness, like sibling protocol tests
 YARRSMC/                  # standalone RC522 reader sketch (shared naming convention)
@@ -31,6 +35,6 @@ The hybrid layout deliberately follows the Drag and YATSS convention for the mic
 ## Decisions to confirm
 
 * Use ESP32-C6-WROOM-1 for the initial reader (user has connected this board); retain Pico 2 W as an alternative. Both use 3.3 V logic.
-* MIT licensing to match Drag and YATSS, subject to approval.
+* MIT licensing adopted to match Drag and YATSS.
 * Whether a single database lives at the track or multiple registration stations will eventually synchronize. Defer network/multi-station handling until one local station works.
 * Track/class naming and Drag multiple-car registration rules need real track workflow feedback.

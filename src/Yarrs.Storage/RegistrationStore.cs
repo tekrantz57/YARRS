@@ -9,22 +9,23 @@ public sealed record Racer(Guid Id, string Name, string Nickname, string Contact
 {
     public override string ToString() => string.IsNullOrEmpty(Nickname) ? Name : $"{Name} ({Nickname})";
 }
-public sealed record Credential(Guid Id, Guid RacerId, string Uid, string ActivatedUtc, string? RevokedUtc)
+public sealed record Credential(Guid Id, Guid RacerId, CredentialKey Key, string ActivatedUtc, string? RevokedUtc)
 {
-    public override string ToString() => $"{Uid} — {(RevokedUtc == null ? "Active" : "Revoked")}";
+    public string Label => Key.IsRfid ? Key.ToString() : $"{Key.Kind} [{Id.ToString("N")[..8]}]";
+    public override string ToString() => $"{Label} — {(RevokedUtc == null ? "Active" : "Revoked")}";
 }
-public sealed record RaceDay(Guid Id, string Name, string Date, string Track)
+public sealed record RaceDay(Guid Id, string Name, string Date, string Track, string Configuration = "Standard")
 {
-    public override string ToString() => $"{Date} — {Name} ({Track})";
+    public override string ToString() => $"{Date} — {Name} ({Track} / {Configuration})";
 }
 public sealed record EventClass(Guid Id, Guid EventId, string Name, string Discipline)
 {
     public override string ToString() => $"{Name} ({Discipline})";
 }
 public sealed record RosterEntry(Guid RacerId, string Name, string Nickname, Guid ClassId,
-    string ClassName, string Discipline, string RegisteredUtc);
+    string ClassName, string Discipline, string RegisteredUtc, string Cars = "");
 
-public sealed class RegistrationStore
+public sealed partial class RegistrationStore
 {
     private readonly string _connectionString;
     public string DatabasePath { get; }
@@ -38,6 +39,7 @@ public sealed class RegistrationStore
             DataSource = DatabasePath, ForeignKeys = true, Pooling = false, DefaultTimeout = 5
         }.ToString();
         using var db = Open();
+        ValidateAndBackUp(db);
         using var transaction = db.BeginTransaction();
         using var version = Command(db, transaction, "PRAGMA user_version;");
         long schema = (long)version.ExecuteScalar()!;
@@ -55,7 +57,30 @@ public sealed class RegistrationStore
                 """);
             cmd.ExecuteNonQuery();
         }
-        else if (schema != 1) throw new InvalidOperationException($"Unsupported database schema {schema}.");
+        if (schema < 2) Migrate(db, transaction);
+        if (schema < 3) MigrateCredentials(db, transaction);
+        if (schema < 4)
+        {
+            using var garage = Command(db, transaction, """
+                ALTER TABLE Car ADD COLUMN PreferredClass TEXT NOT NULL DEFAULT '';
+                ALTER TABLE Car ADD COLUMN DefaultDialMs INTEGER CHECK(DefaultDialMs BETWEEN 1 AND 2147483647);
+                PRAGMA user_version=4;
+                """);
+            garage.ExecuteNonQuery();
+        }
+        if (schema < 5)
+        {
+            using var discipline = Command(db, transaction, """
+                ALTER TABLE Car ADD COLUMN Discipline TEXT CHECK(Discipline IN ('Drag','Circuit'));
+                PRAGMA user_version=5;
+                """);
+            discipline.ExecuteNonQuery();
+        }
+        if (schema < 6)
+        {
+            using var retire = Command(db, transaction, "ALTER TABLE Car ADD COLUMN RetiredUtc TEXT; PRAGMA user_version=6;");
+            retire.ExecuteNonQuery();
+        }
         transaction.Commit();
     }
 
@@ -80,11 +105,6 @@ public sealed class RegistrationStore
         value = value.Trim();
         if (value.Length == 0) throw new ArgumentException($"{label} is required.");
         return value;
-    }
-    private static string Uid(string value)
-    {
-        var parsed = ReaderProtocol.Parse("TAG " + value.Trim());
-        return parsed.Kind == ReaderMessageKind.Tag ? parsed.Value : throw new ArgumentException("Enter a valid 4, 7 or 10 byte hexadecimal UID.");
     }
     private static string Now() => DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture);
     private static Guid Id(SqliteDataReader row, int column) => Guid.Parse(row.GetString(column));
@@ -113,10 +133,12 @@ public sealed class RegistrationStore
         return result;
     }
 
-    public Racer? FindRacerByUid(string uid)
+    public Racer? FindRacerByUid(string uid) => FindRacer(CredentialKey.Rfid(uid));
+
+    public Racer? FindRacer(CredentialKey key)
     {
         using var db = Open();
-        using var cmd = Command(db, null, "SELECT r.Id,r.Name,r.Nickname,r.Contact FROM Racer r JOIN Credential c ON c.RacerId=r.Id WHERE c.Uid=$uid AND c.RevokedUtc IS NULL;", ("$uid", Uid(uid)));
+        using var cmd = Command(db, null, "SELECT r.Id,r.Name,r.Nickname,r.Contact FROM Racer r JOIN Credential c ON c.RacerId=r.Id WHERE c.Kind=$kind AND c.Scope=$scope AND c.Identifier=$identifier AND c.RevokedUtc IS NULL;", ("$kind", key.Kind), ("$scope", key.Scope), ("$identifier", key.Identifier));
         using var row = cmd.ExecuteReader();
         return row.Read() ? ReadRacer(row) : null;
     }
@@ -124,28 +146,32 @@ public sealed class RegistrationStore
     public List<Credential> Credentials(Guid racerId)
     {
         using var db = Open();
-        using var cmd = Command(db, null, "SELECT Id,RacerId,Uid,ActivatedUtc,RevokedUtc FROM Credential WHERE RacerId=$racer ORDER BY RevokedUtc IS NOT NULL, ActivatedUtc, Id;", ("$racer", racerId));
+        using var cmd = Command(db, null, "SELECT Id,RacerId,Kind,Scope,Identifier,ActivatedUtc,RevokedUtc FROM Credential WHERE RacerId=$racer ORDER BY RevokedUtc IS NOT NULL, ActivatedUtc, Id;", ("$racer", racerId));
         using var row = cmd.ExecuteReader();
         var result = new List<Credential>();
-        while (row.Read()) result.Add(new(Id(row, 0), Id(row, 1), row.GetString(2), row.GetString(3), row.IsDBNull(4) ? null : row.GetString(4)));
+        while (row.Read()) result.Add(new(Id(row, 0), Id(row, 1), new CredentialKey(row.GetString(2), row.GetString(3), row.GetString(4)), row.GetString(5), row.IsDBNull(6) ? null : row.GetString(6)));
         return result;
     }
 
-    // The old card is revoked only if the new assignment succeeds, atomically.
     public void AssignCredential(Guid racerId, string uid, Guid? replaceCredentialId = null)
     {
-        uid = Uid(uid);
+        AssignCredential(racerId, CredentialKey.Rfid(uid), replaceCredentialId);
+    }
+
+    // Replacement and revocation commit together.
+    public void AssignCredential(Guid racerId, CredentialKey key, Guid? replaceCredentialId = null)
+    {
         using var db = Open();
         using var tx = db.BeginTransaction();
-        using (var active = Command(db, tx, "SELECT Id FROM Credential WHERE Uid=$uid AND RevokedUtc IS NULL;", ("$uid", uid)))
-            if (active.ExecuteScalar() != null) throw new InvalidOperationException("That RFID credential is already assigned. Revoke it explicitly before reassignment.");
+        using (var active = Command(db, tx, "SELECT Id FROM Credential WHERE Kind=$kind AND Scope=$scope AND Identifier=$identifier AND RevokedUtc IS NULL;", ("$kind", key.Kind), ("$scope", key.Scope), ("$identifier", key.Identifier)))
+            if (active.ExecuteScalar() != null) throw new InvalidOperationException("That credential is already assigned. Revoke it explicitly before reassignment.");
         string now = Now();
         if (replaceCredentialId.HasValue)
         {
-            using var revoke = Command(db, tx, "UPDATE Credential SET RevokedUtc=$now WHERE Id=$id AND RacerId=$racer AND RevokedUtc IS NULL;", ("$now", now), ("$id", replaceCredentialId.Value), ("$racer", racerId));
-            if (revoke.ExecuteNonQuery() != 1) throw new InvalidOperationException("The selected active credential no longer exists.");
+            using var revoke = Command(db, tx, "UPDATE Credential SET RevokedUtc=$now WHERE Id=$id AND RacerId=$racer AND Kind=$kind AND RevokedUtc IS NULL;", ("$kind", key.Kind), ("$now", now), ("$id", replaceCredentialId.Value), ("$racer", racerId));
+            if (revoke.ExecuteNonQuery() != 1) throw new InvalidOperationException("Select an active credential of the same type for this racer.");
         }
-        using var cmd = Command(db, tx, "INSERT INTO Credential(Id,RacerId,Uid,ActivatedUtc) VALUES($id,$racer,$uid,$now);", ("$id", Guid.NewGuid()), ("$racer", racerId), ("$uid", uid), ("$now", now));
+        using var cmd = Command(db, tx, "INSERT INTO Credential(Id,RacerId,Kind,Scope,Identifier,ActivatedUtc) VALUES($id,$racer,$kind,$scope,$identifier,$now);", ("$id", Guid.NewGuid()), ("$racer", racerId), ("$kind", key.Kind), ("$scope", key.Scope), ("$identifier", key.Identifier), ("$now", now));
         cmd.ExecuteNonQuery();
         tx.Commit();
     }
@@ -157,22 +183,21 @@ public sealed class RegistrationStore
         if (cmd.ExecuteNonQuery() != 1) throw new InvalidOperationException("The selected active credential no longer exists.");
     }
 
-    public RaceDay CreateEvent(string name, DateOnly date, string track)
+    public RaceDay CreateEvent(string name, DateOnly date, string track, string configuration = "Standard")
     {
-        var day = new RaceDay(Guid.NewGuid(), Required(name, "Event name"), date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), Required(track, "Track"));
+        var day = new RaceDay(Guid.NewGuid(), Required(name, "Event name"), date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), Required(track, "Track"), Required(configuration,"Configuration"));
         using var db = Open();
-        using var cmd = Command(db, null, "INSERT INTO RaceDay(Id,Name,Date,Track) VALUES($id,$name,$date,$track);", ("$id", day.Id), ("$name", day.Name), ("$date", day.Date), ("$track", day.Track));
-        cmd.ExecuteNonQuery();
+        SaveDay(db, day, Required(configuration, "Configuration"));
         return day;
     }
 
     public List<RaceDay> Events()
     {
         using var db = Open();
-        using var cmd = Command(db, null, "SELECT Id,Name,Date,Track FROM RaceDay ORDER BY Date DESC, Name, Id;");
+        using var cmd = Command(db, null, "SELECT d.Id,d.Name,d.Date,d.Track,l.Name FROM RaceDay d JOIN Layout l ON d.LayoutId=l.Id ORDER BY d.Date DESC,d.Name,d.Id;");
         using var row = cmd.ExecuteReader();
         var result = new List<RaceDay>();
-        while (row.Read()) result.Add(new(Id(row, 0), row.GetString(1), row.GetString(2), row.GetString(3)));
+        while (row.Read()) result.Add(new(Id(row, 0), row.GetString(1), row.GetString(2), row.GetString(3), row.GetString(4)));
         return result;
     }
 
@@ -181,8 +206,7 @@ public sealed class RegistrationStore
         if (discipline is not ("Drag" or "Circuit")) throw new ArgumentException("Select Drag or Circuit.");
         var item = new EventClass(Guid.NewGuid(), eventId, Required(name, "Class name"), discipline);
         using var db = Open();
-        using var cmd = Command(db, null, "INSERT INTO EventClass(Id,EventId,Name,Discipline) VALUES($id,$event,$name,$discipline);", ("$id", item.Id), ("$event", eventId), ("$name", item.Name), ("$discipline", discipline));
-        cmd.ExecuteNonQuery();
+        SaveClass(db, item);
         return item;
     }
 
@@ -196,12 +220,7 @@ public sealed class RegistrationStore
         return result;
     }
 
-    public bool Register(Guid eventId, Guid classId, Guid racerId)
-    {
-        using var db = Open();
-        using var cmd = Command(db, null, "INSERT INTO Registration(EventId,ClassId,RacerId,RegisteredUtc) VALUES($event,$class,$racer,$now) ON CONFLICT(EventId,ClassId,RacerId) DO NOTHING;", ("$event", eventId), ("$class", classId), ("$racer", racerId), ("$now", Now()));
-        return cmd.ExecuteNonQuery() == 1;
-    }
+    public bool Register(Guid eventId, Guid classId, Guid racerId) => RegisterMany(eventId, [classId], racerId) == 1;
 
     public bool Unregister(Guid eventId, Guid classId, Guid racerId)
     {
@@ -214,22 +233,24 @@ public sealed class RegistrationStore
     {
         using var db = Open();
         using var cmd = Command(db, null, """
-            SELECT r.Id,r.Name,r.Nickname,c.Id,c.Name,c.Discipline,g.RegisteredUtc FROM Registration g
+            SELECT r.Id,r.Name,r.Nickname,c.Id,c.Name,c.Discipline,g.RegisteredUtc,
+                coalesce((SELECT group_concat(car.Name, ', ') FROM RaceEntry e JOIN Car car ON car.Id=e.CarId WHERE e.EventId=g.EventId AND e.ClassId=g.ClassId AND e.RacerId=g.RacerId),'')
+            FROM Registration g
             JOIN Racer r ON r.Id=g.RacerId JOIN EventClass c ON c.Id=g.ClassId AND c.EventId=g.EventId
             WHERE g.EventId=$event ORDER BY c.Discipline,c.Name,r.Name,r.Id;
             """, ("$event", eventId));
         using var row = cmd.ExecuteReader();
         var result = new List<RosterEntry>();
-        while (row.Read()) result.Add(new(Id(row, 0), row.GetString(1), row.GetString(2), Id(row, 3), row.GetString(4), row.GetString(5), row.GetString(6)));
+        while (row.Read()) result.Add(new(Id(row, 0), row.GetString(1), row.GetString(2), Id(row, 3), row.GetString(4), row.GetString(5), row.GetString(6), row.GetString(7)));
         return result;
     }
 
     public string RosterCsv(RaceDay day)
     {
         var output = new StringBuilder();
-        output.AppendLine("EventId,EventName,EventDate,Track,ClassId,ClassName,Discipline,RacerId,RacerName,Nickname,RegisteredUtc");
+        output.AppendLine("EventId,EventName,EventDate,Track,ClassId,ClassName,Discipline,RacerId,RacerName,Nickname,RegisteredUtc,Cars,Configuration");
         foreach (var row in Roster(day.Id))
-            output.AppendLine(string.Join(',', new[] { day.Id.ToString("D"), day.Name, day.Date, day.Track, row.ClassId.ToString("D"), row.ClassName, row.Discipline, row.RacerId.ToString("D"), row.Name, row.Nickname, row.RegisteredUtc }.Select(Csv)));
+            output.AppendLine(string.Join(',', new[] { day.Id.ToString("D"), day.Name, day.Date, day.Track, row.ClassId.ToString("D"), row.ClassName, row.Discipline, row.RacerId.ToString("D"), row.Name, row.Nickname, row.RegisteredUtc, row.Cars, day.Configuration }.Select(Csv)));
         return output.ToString();
     }
 
@@ -238,6 +259,22 @@ public sealed class RegistrationStore
     {
         if (value.TrimStart().FirstOrDefault() is '=' or '+' or '-' or '@' || value.StartsWith('\t') || value.StartsWith('\r') || value.StartsWith('\n')) value = "'" + value;
         return "\"" + value.Replace("\"", "\"\"") + "\"";
+    }
+
+    public void ExportRoster(RaceDay day, string path) => WriteCsv(path,RosterCsv(day));
+
+    private void WriteCsv(string path, string csv)
+    {
+        path = Path.GetFullPath(path);
+        if (!path.EndsWith(".csv", StringComparison.OrdinalIgnoreCase) || path.Equals(DatabasePath,StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Choose a CSV file separate from the database.");
+        var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllText(temp,csv, new UTF8Encoding(false));
+            File.Move(temp,path,true);
+        }
+        finally { File.Delete(temp); }
     }
 
     public void Backup(string destination)

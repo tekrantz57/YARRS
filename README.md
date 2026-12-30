@@ -2,7 +2,7 @@
 
 An offline companion to Drag and YATSS for slot-car racer registration, RFID identification and historical racing statistics. Neither timing application depends on YARRS.
 
-## Current milestone: racer registration
+## Race desk and historical results (0.2.0-alpha.1)
 
 Run the Windows registration application (Phase 2):
 
@@ -10,7 +10,7 @@ Run the Windows registration application (Phase 2):
 dotnet run --project src/Yarrs.Win
 ```
 
-It stores racer records, RFID assignments and event registrations in SQLite. To experiment without using the normal database, choose a separate file:
+It stores racer records, RFID assignments, event registrations and reviewed results in SQLite. Opening a version 1 through 5 database creates a backup and upgrades it to version 6. See [credentials and future readers](docs/CREDENTIALS.md). To experiment without using the normal database, choose a separate file:
 
 ```powershell
 dotnet run --project src/Yarrs.Win -- --db .\artifacts\bench.sqlite
@@ -42,4 +42,4 @@ In simulation mode, enter a UID such as `04a1b2c3`, or paste a `TAG 04A1B2C3` pr
 
 The microcontroller sketch lives in `YARRSMC/`, following the conventions of Drag and YATSS. The Windows application, reader, data storage, and shared logic remain independent projects under `src/`; automated tests are under `tests/`.
 
-No changes to Drag or YATSS are required for Phase 1 or manual historical import. License selection is pending (MIT is proposed to match both existing projects).
+No changes to Drag or YATSS are required for Phase 1 or manual historical import. See [MIT license](LICENSE).
