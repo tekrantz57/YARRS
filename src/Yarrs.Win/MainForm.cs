@@ -14,7 +14,7 @@ internal sealed partial class MainForm : Form
     private readonly Button _connect = new() { Text = "Connect", AutoSize = true };
     private readonly Button _disconnect = new() { Text = "Disconnect", AutoSize = true, Enabled = false };
     private readonly CheckBox _dtr = new() { Text = "Native USB DTR", AutoSize = true };
-    private readonly CheckBox _autoReconnect = new() { Text = "Reconnect on startup", AutoSize = true, Checked = true };
+    private readonly CheckBox _autoReconnect = new() { Text = "Reconnect on startup and USB loss", AutoSize = true, Checked = true };
     private readonly Label _readerStatus = Status("Reader disconnected — manual registration available");
     private readonly Label _scan = Status("Choose an event or create one to begin.");
     private readonly TextBox _simulate = new() { Width = 180, AccessibleName = "Simulated RFID UID", PlaceholderText = "Example: 04A1B2C3" };
@@ -58,6 +58,7 @@ internal sealed partial class MainForm : Form
         StartPosition = FormStartPosition.CenterScreen;
 
         BuildDesk();
+        BuildStation();
         _racers.Format += (_, e) => { if (e.ListItem is Racer r) e.Value = $"{r} [{r.Id.ToString("N")[..8]}]"; };
         _racers.SelectedIndexChanged += (_, _) => Run(RefreshCredentials);
         _search.TextChanged += (_, _) => FilterRacers();
@@ -108,12 +109,18 @@ internal sealed partial class MainForm : Form
         return panel;
     }
     private static DataGridViewTextBoxColumn Column(string title, string property, float weight) => new() { HeaderText = title, DataPropertyName = property, FillWeight = weight };
+    private static void Secondary(Button button)
+    {
+        button.BackColor = Color.White;
+        button.ForeColor = Navy;
+        button.FlatAppearance.BorderColor = Color.FromArgb(170,188,208);
+        button.FlatAppearance.MouseOverBackColor = Ice;
+    }
     private Button ButtonFor(string text, Action action)
     {
-        var button = new Button { Text=text, AutoSize=true, FlatStyle=FlatStyle.Flat, BackColor=Color.White,
-            ForeColor=Navy, Padding=new Padding(5,2,5,2), Cursor=Cursors.Hand };
-        button.FlatAppearance.BorderColor=Color.FromArgb(170,188,208);
-        button.FlatAppearance.MouseOverBackColor=Ice;
+        var button = new Button { Text=text, AutoSize=true, FlatStyle=FlatStyle.Flat,
+            Padding=new Padding(5,2,5,2), Cursor=Cursors.Hand };
+        Secondary(button);
         button.Click += (_, _) => Run(action);
         return button;
     }
@@ -181,32 +188,6 @@ internal sealed partial class MainForm : Form
         else { _racerDetails.Text = "No racer selected."; _credentialSummary.Text = "Credential history"; }
 
     }
-    private void EditRacer(Racer? racer)
-    {
-        var values = Prompt(racer == null ? "New racer" : "Edit racer", ("Full name", racer?.Name ?? ""), ("Nickname (optional)", racer?.Nickname ?? ""), ("Contact (optional)", racer?.Contact ?? ""));
-        if (values == null) return;
-        var saved = _store.SaveRacer(racer?.Id, values[0], values[1], values[2]);
-        _search.Clear();
-        RefreshRacers(saved.Id);
-        RefreshRoster();
-    }
-    private void Assign(bool replace)
-    {
-        var racer = SelectedRacer();
-        var old = replace ? _credentials.SelectedItem as Credential ?? throw new InvalidOperationException("Select the active card to replace.") : null;
-        if (old?.RevokedUtc != null) throw new InvalidOperationException("Select an active card.");
-        if (old != null && !old.Key.IsRfid) throw new InvalidOperationException("Select an RFID card to replace.");
-        var pending = _desk.Pending(Environment.TickCount64);
-        ClearPending();
-        var values = Prompt(replace ? $"Replace {old!.Label} for {racer}" : $"Assign card to {racer}", ("New RFID UID", pending is { IsRfid: true } ? pending.Identifier : ""));
-        if (values == null) return;
-        var key = CredentialKey.Rfid(values[0]);
-        _store.AssignCredential(racer.Id, key, old?.Id);
-        _lookup=key;
-
-        _scan.Text = $"Credential assigned to {racer}.";
-        RefreshCredentials();
-    }
     private void Revoke()
     {
         var racer = SelectedRacer();
@@ -232,26 +213,16 @@ internal sealed partial class MainForm : Form
         _classes.Items.Clear();
         _choices.Items.Clear();
         if (_events.SelectedItem is RaceDay day)
+        {
+            _states=_store.Schedule(day.Date).ToDictionary(s=>s.ClassId,s=>s.Status);
             foreach (var item in _store.Classes(day.Id)) { _choices.Items.Add(item); int i = _classes.Items.Add(item); if (item.Id == select) _classes.SelectedIndex = i; }
+        }
         if (_choices.Items.Count==1) _choices.SetItemChecked(0,true);
-        _raceTitle.Text=_events.SelectedItem?.ToString() ?? "Choose an event in Race setup.";
+        _choices.Visible=_classPrompt.Visible=_choices.Items.Count!=1;
+        _raceTitle.Text=(_events.SelectedItem?.ToString() ?? "Choose an event in Race setup.") +
+            (_choices.Items.Count==1 ? $" / {_choices.Items[0]}" : "");
         _result.Text=_choices.Items.Count==0 ? "Choose an event and add classes in Race setup." : "";
         RefreshRoster();
-    }
-    private void AddEvent()
-    {
-        var values = Prompt("Create race-day event", ("Event name", ""), ("Date (YYYY-MM-DD)", DateTime.Today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)), ("Track name", ""), ("Track configuration","Standard"));
-        if (values == null) return;
-        if (!DateOnly.TryParseExact(values[1], "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)) throw new ArgumentException("Enter a date as YYYY-MM-DD.");
-        RefreshEvents(_store.CreateEvent(values[0], date, values[2], values[3]).Id);
-    }
-    private void AddClass()
-    {
-        var day = SelectedEvent();
-        var values = Prompt("Add class", ("Class name", ""), ("Discipline (Drag or Circuit)", "Circuit"));
-        if (values == null) return;
-        var discipline = values[1].Trim().Equals("drag", StringComparison.OrdinalIgnoreCase) ? "Drag" : values[1].Trim().Equals("circuit", StringComparison.OrdinalIgnoreCase) ? "Circuit" : values[1];
-        RefreshClasses(_store.CreateClass(day.Id, values[0], discipline).Id);
     }
     private void RefreshRoster()
     {
@@ -269,10 +240,12 @@ internal sealed partial class MainForm : Form
         var day = SelectedEvent();
         var row = _roster.SelectedRows.Count > 0 ? _roster.SelectedRows[0].DataBoundItem as RosterEntry : null;
         if (row == null) throw new InvalidOperationException("Select a roster row first.");
-        if (!Confirm($"Remove {row.Name} from {row.ClassName}?")) return;
+        var slot=_store.Schedule(day.Date).Single(s=>s.ClassId==row.ClassId);
+        if (slot.Status=="Completed") throw new InvalidOperationException("Completed races are final.");
+        if (!Confirm($"Withdraw {row.Name} from {row.ClassName} ({slot.Status}) and remove car entries?")) return;
         _store.Unregister(day.Id, row.ClassId, row.RacerId);
         RefreshRoster();
-        _scan.Text = "Registration removed.";
+        _scan.Text = "Racer withdrawn.";
     }
     private void ExportRoster(bool dragOnly=false)
     {
@@ -330,16 +303,34 @@ internal sealed partial class MainForm : Form
         // A successful RFID scan or exact RC522 ready diagnostic proves the
         // port is a reader. Merely opening a COM port proves nothing.
         bool verified = message.Kind == ReaderMessageKind.Tag ||
-            (message.Kind == ReaderMessageKind.Diagnostic && message.Value.StartsWith("INFO RC522_READY VERSION=0x", StringComparison.Ordinal));
+            (message.Kind == ReaderMessageKind.Diagnostic && (message.Value.StartsWith("INFO RC522_READY VERSION=0x", StringComparison.Ordinal) || message.Value=="INFO STATUS FW=PiBeam-SIM READY"));
         if (!verified || (_readerSettings.LastPort == port && _readerSettings.EnableDtr == dtr)) return;
         _readerSettings = _readerSettings with { LastPort = port, EnableDtr = dtr };
         SaveReaderSettings();
+    }
+    private bool _manualDisconnect;
+    private long _retryAt;
+    private async Task RetryReader()
+    {
+        if (_closing || _manualDisconnect || !_autoReconnect.Checked || _readerStop!=null ||
+            _readerSettings.LastPort is not string last || Environment.TickCount64<_retryAt) return;
+        _retryAt=Environment.TickCount64+4000;
+        try
+        {
+            if (!SerialReader.Ports().Contains(last)) return;
+            RefreshPorts();
+            _ports.SelectedItem=last;
+            _dtr.Checked=_readerSettings.EnableDtr;
+            await ConnectReader();
+        }
+        catch (Exception) { _readerStatus.Text="Reader unavailable. Retrying..."; }
     }
     private async Task ConnectReader()
     {
         if (_readerStop != null) return;
         if (_ports.SelectedItem is not string port) { _readerStatus.Text = "Select a serial port first."; return; }
         bool dtr = _dtr.Checked;
+        _manualDisconnect=false;
         using var stop = new CancellationTokenSource();
         _heartbeat=0;
         _readerStop = stop;
@@ -350,7 +341,12 @@ internal sealed partial class MainForm : Form
             if (!_closing && _readerStop == stop && !stop.IsCancellationRequested)
                 Run(() => { OnReaderMessage(message); RememberReader(port, dtr, message); });
         });
-        var opened = new Progress<string>(status => { if (!_closing && _readerStop == stop && !stop.IsCancellationRequested) _readerStatus.Text = status; });
+        var opened = new Progress<string>(status =>
+        {
+            if (_closing || _readerStop != stop || stop.IsCancellationRequested) return;
+            _readerStatus.Text = status;
+            if (port == _readerSettings.LastPort) _heartbeat=Environment.TickCount64;
+        });
         try
         {
             await Task.Run(() => SerialReader.Listen(port, dtr, () => ((IProgress<string>)opened).Report($"Connected: {port}"), ((IProgress<ReaderMessage>)messages).Report, stop.Token));
@@ -363,6 +359,7 @@ internal sealed partial class MainForm : Form
             _heartbeat=0;
             ClearPending();
             _readerStop = null;
+            if (!_closing && !_director && _visitor!=null) ResetStation("Reader disconnected. Scan again after reconnecting.");
             if (!_closing) { _connect.Enabled = true; _disconnect.Enabled = false; _ports.Enabled = true; _dtr.Enabled = true; }
         }
     }

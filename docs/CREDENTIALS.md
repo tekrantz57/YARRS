@@ -26,4 +26,4 @@ Only RFID hardware is supported today. Tests use synthetic references for a seco
 
 ## Upgrading
 
-Close other copies of YARRS first. Opening a recognized version 1 through 5 database creates a sibling backup named like `yarrs.sqlite.before-v6-<unique-id>.sqlite` before migration. Existing cards become global RFID credentials with the same assignment IDs, owners and timestamps. Keep the backup for rollback. To use an older application, open a copy of that backup with the matching release. Changes made after the upgrade will be absent from the backup.
+Close other copies of YARRS first. Opening a recognized version 1 through 6 database creates a sibling backup named like `yarrs.sqlite.before-v7-<unique-id>.sqlite` before migration. Existing cards become global RFID credentials with the same assignment IDs, owners and timestamps. Keep the backup for rollback. To use an older application, open a copy of that backup with the matching release. Changes made after the upgrade will be absent from the backup.

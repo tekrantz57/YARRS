@@ -81,6 +81,7 @@ public sealed partial class RegistrationStore
             using var retire = Command(db, transaction, "ALTER TABLE Car ADD COLUMN RetiredUtc TEXT; PRAGMA user_version=6;");
             retire.ExecuteNonQuery();
         }
+        if (schema < 7) MigrateDesk(db, transaction);
         transaction.Commit();
     }
 
@@ -109,15 +110,29 @@ public sealed partial class RegistrationStore
     private static string Now() => DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture);
     private static Guid Id(SqliteDataReader row, int column) => Guid.Parse(row.GetString(column));
 
-    public Racer SaveRacer(Guid? id, string name, string nickname, string contact)
+    public Racer SaveRacer(Guid? id, string name, string nickname, string contact,
+        IEnumerable<CredentialKey>? addCards = null, IEnumerable<Guid>? revokeCards = null)
     {
         var racer = new Racer(id ?? Guid.NewGuid(), Required(name, "Name"), nickname.Trim(), contact.Trim());
         using var db = Open();
-        using var cmd = Command(db, null, id.HasValue
+        using var tx = db.BeginTransaction();
+        using var cmd = Command(db, tx, id.HasValue
             ? "UPDATE Racer SET Name=$name, Nickname=$nick, Contact=$contact WHERE Id=$id;"
             : "INSERT INTO Racer(Id,Name,Nickname,Contact) VALUES($id,$name,$nick,$contact);",
             ("$id", racer.Id), ("$name", racer.Name), ("$nick", racer.Nickname), ("$contact", racer.Contact));
         if (cmd.ExecuteNonQuery() != 1) throw new InvalidOperationException("Racer no longer exists.");
+        foreach (var credentialId in revokeCards ?? [])
+        {
+            using var revoke = Command(db, tx, "UPDATE Credential SET RevokedUtc=$now WHERE Id=$id AND RacerId=$racer AND Kind='rfid' AND RevokedUtc IS NULL;",
+                ("$now", Now()), ("$id", credentialId), ("$racer", racer.Id));
+            if (revoke.ExecuteNonQuery() != 1) throw new InvalidOperationException("Card changed. Reopen the racer and try again.");
+        }
+        foreach (var key in addCards ?? [])
+        {
+            if (!key.IsRfid) throw new ArgumentException("Only RFID cards can be added here.");
+            AssignCredential(db, tx, racer.Id, key, null);
+        }
+        tx.Commit();
         return racer;
     }
 
@@ -163,6 +178,12 @@ public sealed partial class RegistrationStore
     {
         using var db = Open();
         using var tx = db.BeginTransaction();
+        AssignCredential(db, tx, racerId, key, replaceCredentialId);
+        tx.Commit();
+    }
+
+    private static void AssignCredential(SqliteConnection db, SqliteTransaction tx, Guid racerId, CredentialKey key, Guid? replaceCredentialId)
+    {
         using (var active = Command(db, tx, "SELECT Id FROM Credential WHERE Kind=$kind AND Scope=$scope AND Identifier=$identifier AND RevokedUtc IS NULL;", ("$kind", key.Kind), ("$scope", key.Scope), ("$identifier", key.Identifier)))
             if (active.ExecuteScalar() != null) throw new InvalidOperationException("That credential is already assigned. Revoke it explicitly before reassignment.");
         string now = Now();
@@ -173,7 +194,6 @@ public sealed partial class RegistrationStore
         }
         using var cmd = Command(db, tx, "INSERT INTO Credential(Id,RacerId,Kind,Scope,Identifier,ActivatedUtc) VALUES($id,$racer,$kind,$scope,$identifier,$now);", ("$id", Guid.NewGuid()), ("$racer", racerId), ("$kind", key.Kind), ("$scope", key.Scope), ("$identifier", key.Identifier), ("$now", now));
         cmd.ExecuteNonQuery();
-        tx.Commit();
     }
 
     public void RevokeCredential(Guid racerId, Guid credentialId)
@@ -183,11 +203,14 @@ public sealed partial class RegistrationStore
         if (cmd.ExecuteNonQuery() != 1) throw new InvalidOperationException("The selected active credential no longer exists.");
     }
 
-    public RaceDay CreateEvent(string name, DateOnly date, string track, string configuration = "Standard")
+    public RaceDay CreateEvent(string name, DateOnly date, string track, string configuration = "Standard", IEnumerable<string>? categories = null)
     {
         var day = new RaceDay(Guid.NewGuid(), Required(name, "Event name"), date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), Required(track, "Track"), Required(configuration,"Configuration"));
         using var db = Open();
-        SaveDay(db, day, Required(configuration, "Configuration"));
+        using var tx = db.BeginTransaction();
+        SaveDay(db, tx, day, day.Configuration);
+        foreach (string id in categories?.Distinct() ?? []) AttachClass(db, tx, day.Id, id);
+        tx.Commit();
         return day;
     }
 
@@ -223,11 +246,7 @@ public sealed partial class RegistrationStore
     public bool Register(Guid eventId, Guid classId, Guid racerId) => RegisterMany(eventId, [classId], racerId) == 1;
 
     public bool Unregister(Guid eventId, Guid classId, Guid racerId)
-    {
-        using var db = Open();
-        using var cmd = Command(db, null, "DELETE FROM Registration WHERE EventId=$event AND ClassId=$class AND RacerId=$racer;", ("$event", eventId), ("$class", classId), ("$racer", racerId));
-        return cmd.ExecuteNonQuery() == 1;
-    }
+        => ChangeEntries(racerId, [new EntryChange(eventId, classId, false)], true) != 0;
 
     public List<RosterEntry> Roster(Guid eventId)
     {

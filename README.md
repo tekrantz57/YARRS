@@ -10,7 +10,9 @@ Run the Windows registration application (Phase 2):
 dotnet run --project src/Yarrs.Win
 ```
 
-It stores racer records, RFID assignments, event registrations and reviewed results in SQLite. Opening a version 1 through 5 database creates a backup and upgrades it to version 6. See [credentials and future readers](docs/CREDENTIALS.md). To experiment without using the normal database, choose a separate file:
+The desk starts in self-service. On first use, set the shared Race Director PIN before leaving the station unattended. See the [race desk guide](docs/REGISTRATION.md) for setup and withdrawals.
+
+It stores racer records, RFID assignments, event registrations and reviewed results in SQLite. Opening a version 1 through 6 database creates a backup and upgrades it to version 7. See [credentials and future readers](docs/CREDENTIALS.md). To experiment without using the normal database, choose a separate file:
 
 ```powershell
 dotnet run --project src/Yarrs.Win -- --db .\artifacts\bench.sqlite

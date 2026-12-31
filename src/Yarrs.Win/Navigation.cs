@@ -73,7 +73,9 @@ internal sealed partial class MainForm
         _tabs.ItemSize=new Size(0,1);
         _tabs.Multiline=true;
         _tabs.TabStop=false;
-        var root=StackRows(1,_heading,_tabs,footer);
+        var lockButton=Primary(ButtonFor("Return to self-service",LockStation));
+        var root=StackRows(1,Flow(_heading,lockButton),_tabs,footer);
+        _admin=root;
         Controls.Add(root);
         Controls.Add(_rail);
         var brand=new Panel { Dock=DockStyle.Top, Height=76 };

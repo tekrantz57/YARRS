@@ -58,6 +58,13 @@ try
     var old = store.Credentials(alice.Id).Single(x => x.Key.Identifier == "00A1B2C3");
     Throws<InvalidOperationException>(() => store.AssignCredential(alice.Id, "AABBCCDD", old.Id), "Replacement cannot claim another racer's card");
     Check(store.FindRacerByUid(old.Key.Identifier)?.Id == alice.Id, "Failed replacement preserves old active card");
+    var fresh = CredentialKey.Rfid("BEEF0001");
+    var taken = CredentialKey.Rfid("AABBCCDD");
+    Throws<InvalidOperationException>(() => store.SaveRacer(null, "Rollback", "", "", [fresh, taken]), "Reject conflicting new racer cards");
+    Check(!store.Racers().Any(r => r.Name == "Rollback") && store.FindRacer(fresh) == null, "No partial racer or card after failed save");
+    Throws<InvalidOperationException>(() => store.SaveRacer(alice.Id, "Changed", "", "", [fresh, taken], [old.Id]), "Reject conflicting edited cards");
+    Check(store.FindRacer(old.Key) == alice && store.FindRacer(fresh) == null, "Rollback name, card addition and revocation together");
+    Throws<InvalidOperationException>(() => store.SaveRacer(bob.Id, bob.Name, "", "", [], [old.Id]), "Cannot revoke another racer's card in editor");
     var day = store.CreateEvent("Test event", new DateOnly(2026,12,29), "Test track");
     var other = store.CreateEvent("Other event", new DateOnly(2026,12,29), "Test track");
     var drag = store.CreateClass(day.Id, "Bracket", "Drag");
@@ -177,6 +184,58 @@ try
     Throws<InvalidOperationException>(()=>store.RegisterCars(day.Id,[drag.Id],bob.Id,[blue.Id]),"Reject stale retired car selection");
     store.SetCarRetired(bob.Id,blue.Id,false);
     Check(store.Garage(bob.Id).Contains(revised),"Restoring preserves ID, class and dial");
+    Check(store.DirectorMinutes()==0 && !store.Unlock("0000"),"No default PIN");
+    Throws<ArgumentException>(()=>store.SetPin("abc",5),"Invalid PIN rejected");
+    store.SetPin("482791",5);
+    Check(!store.Unlock("3333") && reopened.Unlock("482791"),"Shared PIN checked after reopening");
+    store.SetPin("9432",3,"482791");
+    Check(!store.Unlock("482791") && reopened.Unlock("9432") && store.DirectorMinutes()==3,"PIN rotation and idle preference");
+    var tempClass=store.SaveCategory(null,"Tyop","Circuit");
+    store.SaveCategory(tempClass,"Temporary","Circuit");
+    Check(store.Library().Any(c=>c.Name=="Temporary"),"Correct typo");
+    store.ManageCategory(tempClass,"Delete");
+    var category=store.SaveCategory(null,"Touring","Circuit");
+    store.ManageCategory(category,"Retire");
+    var meet=new DateOnly(2027,1,1);
+    Throws<InvalidOperationException>(()=>store.CreateEvent("Hidden",meet,"A","Long",[category]),"Retired class blocked");
+    store.ManageCategory(category,"Restore");
+    var firstDay=store.CreateEvent("Morning",meet,"A","Long",[category]);
+    var secondDay=store.CreateEvent("Noon",meet,"B","Short",[category]);
+    var thirdDay=store.CreateEvent("Final",meet,"A","Long",[category]);
+    Throws<InvalidOperationException>(()=>store.ManageCategory(category,"Delete"),"Used category protected");
+    var schedule=store.Schedule(firstDay.Date,alice.Id);
+    Check(schedule.Count==3 && schedule.Select(r=>r.Track).SequenceEqual(new[]{"A","B","A"}),"Three races on two tracks");
+    var requests=schedule.Select(r=>new EntryChange(r.EventId,r.ClassId,true)).ToArray();
+    var fob=CredentialKey.Rfid("05060708");
+    Throws<InvalidOperationException>(()=>store.ChangeEntries(bob.Id,requests,false,fob),"Wrong fob cannot register");
+    store.SetStatus(requests[1].ClassId,"Closed");
+    Throws<InvalidOperationException>(()=>store.ChangeEntries(alice.Id,requests,false,fob),"Closed race rejects whole batch");
+    Throws<InvalidOperationException>(()=>store.ChangeEntries(alice.Id,requests,RegistrationMode.Staffed),"Staff cannot override closed races");
+    Throws<InvalidOperationException>(()=>store.ChangeEntries(bob.Id,[requests[0]],RegistrationMode.Staffed,fob),"Staff scan ownership rechecked");
+    Check(store.Roster(firstDay.Id).Count==0,"No partial sign-up");
+    store.ChangeEntries(bob.Id,[requests[0]],RegistrationMode.Staffed);
+    Check(store.ChangeEntries(bob.Id,[requests[0] with { Enter=false }],RegistrationMode.Staffed)==1,"Staff can withdraw open entries");
+
+    store.ChangeEntries(alice.Id,requests,true);
+    Check(store.Schedule(firstDay.Date,alice.Id).All(r=>r.Count==1 && r.Entered),"Director override and counts");
+    store.SetStatus(requests[0].ClassId,"Completed");
+    Throws<InvalidOperationException>(()=>store.Unregister(firstDay.Id,requests[0].ClassId,alice.Id),"Completed race protected");
+    Throws<InvalidOperationException>(()=>store.SetStatus(requests[0].ClassId,"Open"),"Completion is final");
+    store.SetStatus(requests[1].ClassId,"In progress");
+    Throws<InvalidOperationException>(()=>store.ChangeEntries(alice.Id,[requests[1] with { Enter=false }],RegistrationMode.Staffed),"Staff cannot withdraw during race");
+    Throws<InvalidOperationException>(()=>store.Register(secondDay.Id,requests[1].ClassId,bob.Id),"No new entries during race");
+    Check(store.Unregister(secondDay.Id,requests[1].ClassId,alice.Id),"Director can withdraw during race");
+    var exitRace=requests[2] with { Enter=false };
+    Check(store.ChangeEntries(alice.Id,[exitRace],false,fob)==1 && store.Roster(thirdDay.Id).Count==0,"Withdraw own open entry");
+    Check(store.ChangeEntries(alice.Id,[requests[2]],false,fob)==1 && store.ChangeEntries(alice.Id,[requests[2]],false,fob)==0,"Re-enter once");
+    using (var audit=new SqliteConnection($"Data Source={dbPath};Pooling=False"))
+    {
+        audit.Open();
+        using var cmd=audit.CreateCommand();
+        cmd.CommandText="SELECT count(*) FROM Withdrawal WHERE ClassId=$id AND Director=0";
+        cmd.Parameters.AddWithValue("$id",exitRace.ClassId.ToString());
+        Check((long)cmd.ExecuteScalar()! == 1,"Withdrawal history retained after re-entry");
+    }
     store.Backup(backupPath);
     var restored = new RegistrationStore(backupPath);
     Check(restored.Roster(day.Id).SequenceEqual(reopened.Roster(day.Id)) && restored.Credentials(alice.Id).SequenceEqual(reopened.Credentials(alice.Id)), "Backup preserves registration and credential history");
@@ -222,7 +281,7 @@ try
     var owner=migrated.FindRacerByUid("00112233")!;
     Check(migrated.Credentials(owner.Id).Single(c => c.RevokedUtc=="later").Id == Guid.Parse("00000000-0000-0000-0000-000000000005")
         && migrated.FindRacerByUid("11223344")==null, "Migration retains active and revoked RFID history");
-    var copy=Directory.GetFiles(Path.GetDirectoryName(legacy)!,Path.GetFileName(legacy)+".before-v6-*.sqlite").Single();
+    var copy=Directory.GetFiles(Path.GetDirectoryName(legacy)!,Path.GetFileName(legacy)+".before-v7-*.sqlite").Single();
     using var backup=new SqliteConnection($"Data Source={copy};Pooling=False");
     backup.Open();
     using var version=backup.CreateCommand();
@@ -251,7 +310,7 @@ try
     var upgraded = new RegistrationStore(legacy);
     Check(upgraded.Credentials(owner.Id).SequenceEqual(history) && upgraded.FindRacerByUid("00112233") == owner &&
         upgraded.Roster(raceDay.Id).Single().Name == "Alex", "Version 2 upgrade retains credentials and roster");
-    var copy2 = Directory.GetFiles(Path.GetDirectoryName(legacy)!,Path.GetFileName(legacy)+".before-v6-*.sqlite").Single(p => p != copy);
+    var copy2 = Directory.GetFiles(Path.GetDirectoryName(legacy)!,Path.GetFileName(legacy)+".before-v7-*.sqlite").Single(p => p != copy);
     using var backup2 = new SqliteConnection($"Data Source={copy2};Pooling=False");
     backup2.Open();
     using var version2 = backup2.CreateCommand();
@@ -276,7 +335,7 @@ try
     }
     var withGarage=new RegistrationStore(legacy);
     Check(withGarage.Garage(owner.Id).Single()==(oldCar with {Discipline=null}) && withGarage.Roster(raceDay.Id).Single().Cars=="Old car"
-        && Directory.GetFiles(Path.GetDirectoryName(legacy)!,Path.GetFileName(legacy)+".before-v6-*.sqlite").Length==3,
+        && Directory.GetFiles(Path.GetDirectoryName(legacy)!,Path.GetFileName(legacy)+".before-v7-*.sqlite").Length==3,
         "Version 3 backup and garage upgrade preserve existing IDs and car entries");
     var oldDrag=withGarage.SaveCar(owner.Id,null,"Drag car","Drag","Bracket",1250);
     using (var db = new SqliteConnection($"Data Source={legacy};Pooling=False"))
@@ -296,6 +355,6 @@ try
 finally
 {
     File.Delete(legacy);
-    foreach(var file in Directory.GetFiles(Path.GetDirectoryName(legacy)!,Path.GetFileName(legacy)+".before-v6-*.sqlite")) File.Delete(file);
+    foreach(var file in Directory.GetFiles(Path.GetDirectoryName(legacy)!,Path.GetFileName(legacy)+".before-v7-*.sqlite")) File.Delete(file);
 }
 Console.WriteLine($"{passed} checks passed.");

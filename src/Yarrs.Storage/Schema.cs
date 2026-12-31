@@ -19,7 +19,7 @@ public sealed partial class RegistrationStore
         using (var row = cmd.ExecuteReader())
             while (row.Read()) tables.Add(row.GetString(0),row.GetString(1));
         if (version == 0 && id == 0 && Number("SELECT count(*) FROM sqlite_master") == 0) return;
-        if (version is not (1 or 2 or 3 or 4 or 5 or 6) || id != (version == 1 ? 0 : ApplicationId))
+        if (version is not (1 or 2 or 3 or 4 or 5 or 6 or 7) || id != (version == 1 ? 0 : ApplicationId))
             throw new InvalidOperationException("Unrecognized database or unsupported YARRS version. No changes made.");
         string index = version < 3 ? "ActiveCredentialUid" : "ActiveCredentialKey";
         string columns = version < 3 ? "c.Uid" : "c.Kind,c.Scope,c.Identifier";
@@ -33,11 +33,11 @@ public sealed partial class RegistrationStore
             FROM Racer r, Credential c, RaceDay d, EventClass e, Registration g LIMIT 0;
             """);
         shape.ExecuteNonQuery();
-        if (version == 6) return;
+        if (version == 7) return;
         using var integrity = Command(db,null,"PRAGMA quick_check;");
         if ((string?)integrity.ExecuteScalar() != "ok" || Number("SELECT count(*) FROM pragma_foreign_key_check") != 0)
             throw new InvalidOperationException("Database integrity check failed. Restore a verified backup.");
-        Backup(DatabasePath + ".before-v6-" + Guid.NewGuid().ToString("N") + ".sqlite");
+        Backup(DatabasePath + ".before-v7-" + Guid.NewGuid().ToString("N") + ".sqlite");
     }
 
     private static void MigrateCredentials(SqliteConnection db, SqliteTransaction tx)
@@ -81,16 +81,14 @@ public sealed partial class RegistrationStore
         cmd.ExecuteNonQuery();
     }
 
-    private static void SaveDay(SqliteConnection db, RaceDay day, string layout)
+    private static void SaveDay(SqliteConnection db, SqliteTransaction tx, RaceDay day, string layout)
     {
-        using var tx = db.BeginTransaction();
         using var cmd = Command(db,tx,"""
             INSERT INTO Track VALUES($trackId,$track) ON CONFLICT(Name) DO NOTHING;
             INSERT INTO Layout SELECT $layout,Id,$config FROM Track WHERE Name=$track ON CONFLICT(TrackId,Name) DO NOTHING;
             INSERT INTO RaceDay SELECT $id,$name,$date,$track,l.Id FROM Layout l JOIN Track t ON l.TrackId=t.Id WHERE t.Name=$track AND l.Name=$config;
             """, ("$trackId", Guid.NewGuid()), ("$layout", Guid.NewGuid()), ("$config",layout), ("$id",day.Id), ("$name",day.Name), ("$date",day.Date), ("$track",day.Track));
         cmd.ExecuteNonQuery();
-        tx.Commit();
     }
 
     private static void SaveClass(SqliteConnection db, EventClass item)
@@ -107,16 +105,25 @@ public sealed partial class RegistrationStore
     public int RegisterMany(Guid eventId, IEnumerable<Guid> classIds, Guid racerId)
         => RegisterCars(eventId,classIds,racerId,[]).Classes;
 
-    public (int Classes,int Entries) RegisterCars(Guid eventId, IEnumerable<Guid> classIds, Guid racerId, IEnumerable<Guid> carIds)
+    public (int Classes,int Entries) RegisterCars(Guid eventId, IEnumerable<Guid> classIds, Guid racerId, IEnumerable<Guid> carIds, bool overrideClosed = false)
     {
         var cars = carIds.Distinct().ToArray();
         var ids = classIds.Distinct().ToArray();
         if (ids.Length == 0) throw new ArgumentException("Choose at least one class.");
         using var db = Open();
         using var tx = db.BeginTransaction();
+        var counts = AddEntries(db, tx, eventId, ids, racerId, cars, overrideClosed);
+        tx.Commit();
+        return counts;
+    }
+
+    private static (int Classes,int Entries) AddEntries(SqliteConnection db, SqliteTransaction tx, Guid eventId,
+        Guid[] ids, Guid racerId, Guid[] cars, bool overrideClosed)
+    {
         int added = 0, entries = 0;
         foreach (var id in ids)
         {
+            CheckAccess(db, tx, id, false, overrideClosed);
             using var insert = Command(db, tx, "INSERT INTO Registration VALUES($day,$class,$racer,$now) ON CONFLICT(EventId,ClassId,RacerId) DO NOTHING",
                 ("$day",eventId), ("$class",id), ("$racer",racerId), ("$now",Now()));
             added += insert.ExecuteNonQuery();
@@ -135,7 +142,6 @@ public sealed partial class RegistrationStore
                 entries += add.ExecuteNonQuery();
             }
         }
-        tx.Commit();
         return (added,entries);
     }
 

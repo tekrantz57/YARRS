@@ -11,8 +11,29 @@ internal sealed partial class MainForm
 
     private Control BuildPeople()
     {
-        var directory=StackRows(2,Flow(Primary(ButtonFor("New racer",()=>EditRacer(null))),
-            ButtonFor("Edit racer",()=>EditRacer(SelectedRacer()))),_search,_racers,
+        var create = ButtonFor("New racer", () => EditRacer(null));
+        var editRacer = ButtonFor("Edit racer", () => EditRacer(SelectedRacer()));
+        editRacer.Font = new Font(Font, FontStyle.Bold);
+        void UpdateRacerActions()
+        {
+            bool selected = _racers.SelectedItem is Racer;
+            editRacer.Enabled = selected;
+            if (selected)
+            {
+                Primary(editRacer);
+                Secondary(create);
+            }
+            else
+            {
+                Primary(create);
+                editRacer.BackColor = Color.Gainsboro;
+                editRacer.ForeColor = SystemColors.GrayText;
+                editRacer.FlatAppearance.BorderColor = Color.Silver;
+            }
+        }
+        _racers.SelectedIndexChanged += (_, _) => UpdateRacerActions();
+        UpdateRacerActions();
+        var directory=StackRows(2,Flow(create,editRacer),_search,_racers,
             Primary(ButtonFor("Use for race registration",()=>Choose(SelectedRacer()))));
         var title=LabelFor("Garage");
         title.Font=new Font(Font.FontFamily,14,FontStyle.Bold);
@@ -29,7 +50,7 @@ internal sealed partial class MainForm
         };
         _showRetired.CheckedChanged+=(_,_)=>Run(()=>RefreshGarage((_garage.SelectedItem as GarageCar)?.Id));
         var details=StackRows(5,_racerDetails,_credentialSummary,_credentials,
-            Flow(ButtonFor("Assign card",()=>Assign(false)),ButtonFor("Replace card",()=>Assign(true)),ButtonFor("Revoke",Revoke)),
+            Flow(ButtonFor("Manage cards",()=>EditRacer(SelectedRacer())),ButtonFor("Revoke",Revoke)),
             Flow(title,_showRetired),_garage,Flow(Primary(ButtonFor("Add car",()=>EditCar(null))),edit,retire));
         return Columns(38,directory,details);
     }

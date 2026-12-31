@@ -9,6 +9,7 @@ internal sealed partial class MainForm
     private readonly TabControl _tabs = new() { Dock = DockStyle.Fill, Padding = new Point(16, 9) };
     private readonly CheckedListBox _choices = new() { Dock = DockStyle.Fill, CheckOnClick = true, AccessibleName = "Classes to enter", IntegralHeight = false };
     private readonly Label _welcome = Status("Scan a card or select a racer.");
+    private readonly Label _classPrompt = LabelFor("Check classes to enter");
     private readonly Label _raceTitle = Status("");
     private readonly CheckBox _quick = new() { Text = "Register on scan", AutoSize = true };
 
@@ -16,7 +17,7 @@ internal sealed partial class MainForm
     private CredentialKey? _lookup;
     private readonly System.Windows.Forms.Timer _clock = new() { Interval = 1000 };
     private long _heartbeat;
-    private CredentialKey? _pendingCard;
+    private Action<CredentialKey>? _captureCard;
 
     private readonly ComboBox _manual = DropDown("Manual racer selection");
 
@@ -65,15 +66,7 @@ internal sealed partial class MainForm
         _credentials.Dock = DockStyle.Top;
         _credentials.IntegralHeight=false;
         _credentials.DropDownHeight=250;
-        _setup = Page("Race setup",StackRows(3,LabelFor("Race day, track and configuration"),
-            SelectorRow(_events, Primary(ButtonFor("New event",AddEvent))),
-            LabelFor("Classes for this event"),_classes,
-            Flow(ButtonFor("Add class",AddClass),Primary(ButtonFor("Open race registration",()=>
-            {
-                SelectedEvent();
-                if (_choices.Items.Count==0) throw new InvalidOperationException("Add a class first.");
-                _tabs.SelectedTab=_signIn;
-            })))));
+        BuildSetup();
         _roster.BackgroundColor=SystemColors.Window;
         _roster.DefaultCellStyle.WrapMode=DataGridViewTriState.True;
         _roster.AutoSizeRowsMode=DataGridViewAutoSizeRowsMode.DisplayedCells;
@@ -86,10 +79,17 @@ internal sealed partial class MainForm
             if(e.ColumnIndex==0 && row.Nickname.Length>0) e.Value=$"{row.Name} ({row.Nickname})";
             if(e.ColumnIndex==1) e.Value=$"{row.ClassName} ({row.Discipline})";
         };
-        var sheet = StackRows(1,_rosterCount,_roster,Flow(ButtonFor("Remove selected",RemoveRegistration),ButtonFor("Event CSV",()=>ExportRoster()),ButtonFor("Drag cars CSV",()=>ExportRoster(true))));
+        var sheet = StackRows(1,_rosterCount,_roster,Flow(ButtonFor("Withdraw selected",RemoveRegistration),
+            ButtonFor("Edit race day",()=>
+            {
+                if (_roster.SelectedRows.Count==0 || _roster.SelectedRows[0].DataBoundItem is not RosterEntry row)
+                    throw new InvalidOperationException("Select a roster row first.");
+                DirectorVisit(_allRacers.Single(r=>r.Id==row.RacerId));
+            }),ButtonFor("Event CSV",()=>ExportRoster()),ButtonFor("Drag cars CSV",()=>ExportRoster(true))));
         var actions=Flow(submit,ButtonFor("&Cancel",Finish));
-        var entry = StackRows(3,LabelFor("Manual racer selection"),_manual,
-            LabelFor("Check classes to enter"),_choices,_quick,_pickCars,actions);
+        var allRaces=ButtonFor("All races",()=>DirectorVisit(_manual.SelectedItem as Racer ?? throw new InvalidOperationException("Choose a racer.")));
+        var entry = StackRows(3,LabelFor("Manual racer selection"),SelectorRow(_manual,allRaces),
+            _classPrompt,_choices,_quick,_pickCars,actions);
         var columns = Columns(40,entry,sheet);
         _rosterCount.Font=new Font(Font,FontStyle.Bold);
         _raceTitle.Font = new Font(Font,FontStyle.Bold);
@@ -115,17 +115,16 @@ internal sealed partial class MainForm
         BuildResults();
         _ports.Width=100;
         _connect.Click += async (_,_) => await ConnectReader();
-        _disconnect.Click += (_,_) => _readerStop?.Cancel();
+        _disconnect.Click += (_,_) => { _manualDisconnect=true; _readerStop?.Cancel(); };
         Page("Settings",Vertical(LabelFor("RFID reader"),Flow(_ports,ButtonFor("Refresh ports",RefreshPorts),_connect,_disconnect),
             Flow(_dtr,_autoReconnect), LabelFor("Bench diagnostics"),Flow(_simulate,ButtonFor("Simulate scan",SimulateScan)),
-            Status("Database: "+_store.DatabasePath),Flow(ButtonFor("Back up database",Backup))));
+            ButtonFor("Change PIN / lock time",()=>PinDialog(true)),Status("Database: "+_store.DatabasePath),Flow(ButtonFor("Back up database",Backup))));
         _tabs.SelectedIndexChanged += (_,_) =>
         {
             _quick.Checked=false;
             if (_tabs.SelectedTab!=_people) { _lookup=null; ClearPending(); }
             if (_tabs.SelectedTab!=_signIn && _desk.RacerId.HasValue) Finish();
-            if (_pendingCard==null)
-                _scan.Text=_tabs.SelectedTab==_people ? "Scan a card to look up its owner or assign a new card."
+            _scan.Text=_tabs.SelectedTab==_people ? "Scan a card to look up its owner or assign a new card."
                     : _tabs.SelectedTab==_signIn ? "Ready for race registration."
                     : "Card scans are paused on this page.";
         };
@@ -134,15 +133,13 @@ internal sealed partial class MainForm
         Load+=(_,_)=>_tabs.SelectedTab=_setup;
         _clock.Tick += (_,_) =>
         {
-            if (_pendingCard != null && _desk.Pending(Environment.TickCount64)==null)
-            {
-                ClearPending();
-                _scan.Text="Card expired. Scan again to assign.";
-            }
+            StationTick();
+            _ = RetryReader();
             if (_heartbeat != 0 && Environment.TickCount64-_heartbeat>15000)
             {
                 _readerStatus.Text="Reader heartbeat overdue. Check USB or reconnect.";
                 _heartbeat=0;
+                if (_autoReconnect.Checked) _readerStop?.Cancel();
                 ClearPending();
             }
         };
@@ -150,7 +147,7 @@ internal sealed partial class MainForm
         FormClosed += (_,_) => _clock.Dispose();
     }
     private static string DisplayRacer(Racer racer) => $"{racer} [{racer.Id.ToString("N")[..8]}]";
-    private void ClearPending() { _desk.Invalidate(); _pendingCard=null; }
+    private void ClearPending() { _desk.Invalidate(); }
     private void Choose(Racer racer)
     {
         if (_desk.RacerId is Guid current && current!=racer.Id)
@@ -159,7 +156,6 @@ internal sealed partial class MainForm
             throw new InvalidOperationException("Finish or cancel the current registration first.");
         }
         _desk.Select(racer.Id);
-        _pendingCard=null;
         _manual.SelectedItem=racer;
         _welcome.Text="Welcome, "+DisplayRacer(racer);
         _result.Text="Select classes and confirm registration.";
@@ -168,7 +164,6 @@ internal sealed partial class MainForm
     private void Finish()
     {
         _desk.Finish();
-        _pendingCard=null;
         _manual.SelectedIndex=-1;
         SetCars([]);
         if (!_quick.Checked) for(int i=0;i<_choices.Items.Count;i++) _choices.SetItemChecked(i,_choices.Items.Count==1);
@@ -181,7 +176,14 @@ internal sealed partial class MainForm
         var racer=_allRacers.Find(r=>r.Id==_desk.RacerId) ?? throw new InvalidOperationException("Scan or choose a racer first.");
         var day=SelectedEvent();
         var classes=_choices.CheckedItems.Cast<EventClass>().Select(c=>c.Id).ToArray();
-        var (added,newEntries)=_store.RegisterCars(day.Id,classes,racer.Id,_enteredCars.Select(c=>c.Id));
+        bool closed=_store.Schedule(day.Date).Any(s=>classes.Contains(s.ClassId) && s.Status=="Closed");
+        if (closed && (_quick.Checked || !Confirm("Override closed registration for the selected classes?")))
+        {
+            _quick.Checked=false;
+            _result.Text="Registration closed. Use manual entry for an override.";
+            return;
+        }
+        var (added,newEntries)=_store.RegisterCars(day.Id,classes,racer.Id,_enteredCars.Select(c=>c.Id),closed);
         string cars=_enteredCars.Count==0 ? "" : $" {newEntries} new car entries.";
         Finish();
         RefreshRoster();
@@ -191,7 +193,10 @@ internal sealed partial class MainForm
     }
     private void HandleScan(CredentialKey key)
     {
-        _pendingCard=null;
+        if (!_director) { StationScan(key); return; }
+        if (_directorSheet) return;
+        _activity=Environment.TickCount64;
+        if (_captureCard != null) { _captureCard(key); return; }
         _desk.Invalidate();
         if (_modal) { _scan.Text="Scan ignored during editing. Try again."; return; }
         if (_tabs.SelectedTab!=_signIn && _tabs.SelectedTab!=_people)
@@ -224,10 +229,10 @@ internal sealed partial class MainForm
                 _scan.Text=$"Unknown {key.Kind} credential. Enroll through its provider or choose a racer manually.";
                 return;
             }
-            _pendingCard=key;
+            ClearPending();
             _racers.ClearSelected();
-            _scan.Text=$"Unknown {key}. Select or create a racer and assign within 30 seconds, or scan again.";
             _tabs.SelectedTab=_people;
+            EditRacer(null, key);
             return;
         }
         RefreshRacers(racer.Id);
